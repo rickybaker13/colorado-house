@@ -92,6 +92,7 @@ export async function POST(request) {
       guest_email: String(body.guest_email).slice(0, 200),
       guest_phone: body.guest_phone ? String(body.guest_phone).slice(0, 50) : null,
       guest_message: body.guest_message ? String(body.guest_message).slice(0, 2000) : null,
+      marketing_opt_in: body.marketing_opt_in === true,
       check_in: body.check_in,
       check_out: body.check_out,
       num_guests: quote.guests,

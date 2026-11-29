@@ -7,6 +7,7 @@ export const revalidate = 3600;
 const PAGES: { path: string; priority: number; changeFrequency: 'daily' | 'weekly' | 'monthly' }[] = [
   { path: '/', priority: 1, changeFrequency: 'weekly' },
   { path: '/booking', priority: 0.9, changeFrequency: 'daily' },
+  { path: '/direct', priority: 0.5, changeFrequency: 'monthly' },
   { path: '/property', priority: 0.9, changeFrequency: 'monthly' },
   { path: '/gallery', priority: 0.8, changeFrequency: 'monthly' },
   { path: '/purgatory-resort', priority: 0.7, changeFrequency: 'monthly' },
