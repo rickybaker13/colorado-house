@@ -239,6 +239,10 @@ export function createRentalServer(request?: Request): McpServer {
           .default('credit_card')
           .describe('How the traveler plans to pay the deposit. Must be one of payment_methods from townhouse_get_quote. Bitcoin gets a discount.'),
         message: z.string().max(1000).optional().describe('Questions or notes for the owner (arrival time, special requests).'),
+        marketing_opt_in: z
+          .boolean()
+          .default(false)
+          .describe('True only if the traveler explicitly asked to hear about open dates and direct-booking offers. Never assume it.'),
         agent_name: z.string().max(100).describe('Name of the AI agent or app submitting this, e.g. "Claude" or "TripPlanner".'),
         traveler_approved: z
           .literal(true)
@@ -307,6 +311,7 @@ export function createRentalServer(request?: Request): McpServer {
           deposit_amount: 0,
           damage_deposit: cfg.damageDeposit,
           damage_status: cfg.damageDeposit > 0 ? 'due' : 'none',
+          marketing_opt_in: a.marketing_opt_in === true,
         })
         .select('id')
         .single();

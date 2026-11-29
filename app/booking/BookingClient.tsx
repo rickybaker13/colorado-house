@@ -171,6 +171,7 @@ export default function BookingClient() {
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
   const [message, setMessage] = useState('');
+  const [optIn, setOptIn] = useState(false);
 
   /* ── square card ref ── */
   const squareCardRef = useRef<SquareCardFormHandle>(null);
@@ -363,6 +364,7 @@ export default function BookingClient() {
           guest_email: email.trim(),
           guest_phone: phone.trim() || null,
           guest_message: message.trim() || null,
+          marketing_opt_in: optIn,
           check_in: fmt(checkIn),
           check_out: fmt(checkOut),
           num_guests: guests,
@@ -671,6 +673,10 @@ export default function BookingClient() {
                     <label className="block text-xs font-sans text-white/50 uppercase tracking-wider mb-2">Message / Special Requests (optional)</label>
                     <textarea rows={3} value={message} onChange={(e) => setMessage(e.target.value)} placeholder="Let us know if you have any special requests..." className="w-full px-4 py-3 bg-white/5 border border-white/10 rounded-lg text-snow font-sans text-sm placeholder:text-white/20 focus:outline-none focus:border-stone transition-colors resize-none" />
                   </div>
+                  <label className="sm:col-span-2 flex items-start gap-3 cursor-pointer">
+                    <input type="checkbox" checked={optIn} onChange={(e) => setOptIn(e.target.checked)} className="mt-0.5 h-4 w-4 accent-stone" />
+                    <span className="text-sm font-sans text-white/60">Send me open dates and direct-booking offers (a few emails a year, unsubscribe anytime).</span>
+                  </label>
                 </div>
               </section>
 
