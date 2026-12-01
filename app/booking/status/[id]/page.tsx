@@ -12,7 +12,7 @@ import { btcUsd, lightningEnabled } from '@/lib/payments/lightning';
 import { autoReleaseDate, balanceFormOpen, cardDamageMethod, damageFormOpen, releaseDate } from '@/lib/payments/stay';
 
 export const dynamic = 'force-dynamic';
-export const metadata: Metadata = { title: 'Your booking | Purgatory Townhouse', robots: { index: false, follow: false } };
+export const metadata: Metadata = { title: 'Your stay at Casa de Oso | Purgatory Townhouse', robots: { index: false, follow: false } };
 
 const usd = (n: number) => `$${n.toLocaleString('en-US', { minimumFractionDigits: n % 1 ? 2 : 0, maximumFractionDigits: 2 })}`;
 const longDate = (s: string) =>
@@ -84,7 +84,7 @@ export default async function BookingStatusPage({
     <div className="min-h-screen bg-charcoal pt-28 pb-20">
       <div className="max-w-2xl mx-auto px-4 space-y-6 font-sans">
         <div>
-          <p className="text-xs uppercase tracking-wider text-white/40">Purgatory Townhouse booking</p>
+          <p className="text-xs uppercase tracking-wider text-white/40">Casa de Oso · Purgatory Townhouse</p>
           <h1 className={`font-display text-display-md mt-2 ${st.tone}`}>{st.title}</h1>
           <p className="text-white/60 mt-3">{st.body}</p>
         </div>
