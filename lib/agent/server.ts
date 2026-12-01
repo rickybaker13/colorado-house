@@ -9,6 +9,7 @@ import { buildQuote, getRentalConfig } from './pricing';
 import { ALL_METHOD_IDS, enabledMethods, isEnabled, methodLabel } from '@/lib/payments/methods';
 import { bookingStatusUrl, bookingToken } from '@/lib/payments/link';
 import { lightningEnabled } from '@/lib/payments/lightning';
+import { x402Enabled, x402Network, x402NetworkInfo } from '@/lib/payments/x402';
 import { getPhotos, PROPERTY, SITE_URL } from './property';
 
 type ToolResult = { content: { type: 'text'; text: string }[]; structuredContent?: Record<string, unknown>; isError?: boolean };
@@ -356,6 +357,14 @@ export function createRentalServer(request?: Request): McpServer {
               lightning_l402_deposit_url: `${SITE_URL}/api/l402/deposit/${booking.id}?t=${bookingToken(booking.id)}`,
               lightning_note:
                 'After the owner approves, an agent with a Lightning wallet can pay the deposit itself: GET this URL, pay the invoice in the 402 response, and retry with "Authorization: L402 <macaroon>:<preimage>". Before approval it returns 409.',
+            }
+          : {}),
+        // Advertised to agents only once it takes real USDC (X402_NETWORK=base).
+        ...(x402Enabled() && x402Network() === 'base'
+          ? {
+              usdc_x402_deposit_url: `${SITE_URL}/api/x402/deposit/${booking.id}?t=${bookingToken(booking.id)}`,
+              usdc_x402_note:
+                `After the owner approves, an agent with an x402 wallet can pay the deposit itself in USDC on ${x402NetworkInfo().label}: GET this URL, pay the 402 challenge (PAYMENT-REQUIRED header), and retry with the PAYMENT-SIGNATURE header. The booking confirms as soon as the payment settles. Before approval it returns 409.`,
             }
           : {}),
         what_happens_next:
