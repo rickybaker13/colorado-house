@@ -107,6 +107,15 @@ async function handle(request: Request, { params }: { params: Promise<{ id: stri
     await sendTelegramText(
       `⚠️ x402 USDC payment of $${usd} settled for booking ${id.slice(0, 8)}, but the booking was no longer awaiting a deposit. Check it and refund if needed.\nTx: ${net.explorer}${tx}`
     ).catch(() => {});
+    return json(
+      {
+        status: 'received_needs_review',
+        transaction: tx,
+        message: 'The payment arrived, but this booking had changed before it could be applied. The owner has been alerted and will follow up, including a refund if needed.',
+      },
+      200,
+      settled.headers
+    );
   }
   return json(
     {

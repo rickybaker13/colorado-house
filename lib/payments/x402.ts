@@ -4,7 +4,8 @@
 //   X402_PAY_TO         wallet address that receives USDC (enables x402)
 //   X402_NETWORK        "base-sepolia" (default, test USDC) or "base" (real USDC)
 //   CDP_API_KEY_ID      Coinbase Developer Platform key (required on "base";
-//   CDP_API_KEY_SECRET  optional on base-sepolia, which can use the public test facilitator)
+//   CDP_API_KEY_SECRET  optional on base-sepolia, which can use a public test facilitator;
+//                       X402_FACILITATOR_URL picks which one)
 //
 // Going live = set X402_NETWORK=base, a mainnet X402_PAY_TO and the CDP keys.
 import { HTTPFacilitatorClient, x402HTTPResourceServer, x402ResourceServer } from '@x402/core/server';
@@ -79,7 +80,10 @@ function bookingIdFromPath(path: string): string {
 export async function getX402Server(): Promise<x402HTTPResourceServer> {
   if (!httpServer) {
     const net = x402NetworkInfo();
-    const facilitator = hasCdpKeys() ? cdpFacilitator() : new HTTPFacilitatorClient({ url: PUBLIC_TEST_FACILITATOR });
+    // Testnet without CDP keys: a public facilitator (X402_FACILITATOR_URL overrides it).
+    const facilitator = hasCdpKeys()
+      ? cdpFacilitator()
+      : new HTTPFacilitatorClient({ url: process.env.X402_FACILITATOR_URL?.trim() || PUBLIC_TEST_FACILITATOR });
     const server = new x402ResourceServer(facilitator).register(net.caip, new ExactEvmScheme());
     const route: RouteConfig = {
       accepts: {
