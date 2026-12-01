@@ -29,6 +29,7 @@ their request.
 | Card | `SQUARE_ACCESS_TOKEN`, `SQUARE_LOCATION_ID`, `NEXT_PUBLIC_SQUARE_APP_ID`, `NEXT_PUBLIC_SQUARE_LOCATION_ID`, `SQUARE_ENVIRONMENT=production` | (already set) |
 | Bitcoin (on-chain) | `PAY_BITCOIN_ADDRESS` (optional `PAY_BITCOIN_LIGHTNING` shows a Lightning address as text) | `bc1q…` |
 | Lightning + L402 | `PAY_LIGHTNING_NWC_URL`: a **receive-only** Nostr Wallet Connect secret (create invoices, look up invoices, read node info; no send permission) | `nostr+walletconnect://…` |
+| USDC over x402 (agents) | `X402_PAY_TO` (a wallet address that receives USDC on Base), `X402_NETWORK` (`base-sepolia` for test USDC, the default, or `base` for real USDC), and for `base`: `CDP_API_KEY_ID` + `CDP_API_KEY_SECRET` from portal.cdp.coinbase.com | `0x…` |
 | Stablecoin | `PAY_STABLECOIN_EVM_ADDRESS` (one address works on all EVM chains), optional `PAY_STABLECOIN_EVM_CHAINS` (default `Base,Ethereum,Arbitrum`), and/or `PAY_STABLECOIN_SOLANA_ADDRESS` | `0x…` |
 | Venmo | `PAY_VENMO_HANDLE` | `@Your-Handle` |
 | Cash App | `PAY_CASHAPP_TAG` | `$YourTag` |
@@ -59,3 +60,18 @@ With `PAY_LIGHTNING_NWC_URL` set (e.g. an Alby Hub connection on the Umbrel):
   clients). `townhouse_request_booking` returns this URL as
   `lightning_l402_deposit_url`. Before approval it returns 409.
 - The wallet connection can only create and look up invoices, never spend.
+
+## x402 (USDC paid by AI agents)
+
+`/api/x402/deposit/<bookingId>?t=<token>` answers HTTP 402 with the 50% deposit
+priced in USDC. An agent with an x402 wallet pays it and retries; Coinbase's
+facilitator settles the payment on-chain, and only then is the deposit recorded,
+the booking confirmed and a Telegram alert sent. Nothing is held by Coinbase:
+the USDC lands in `X402_PAY_TO`.
+
+- **Testing:** leave `X402_NETWORK` unset (Base Sepolia). The public test
+  facilitator needs no keys. The MCP server does not advertise the URL yet.
+- **Going live:** set `X402_NETWORK=base`, a mainnet `X402_PAY_TO` (Coinbase
+  account USDC deposit address on Base, or a self-custody wallet), and the CDP
+  keys, then redeploy. The booking-request response then includes
+  `usdc_x402_deposit_url` for agents.
