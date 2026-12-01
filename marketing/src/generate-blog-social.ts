@@ -206,7 +206,7 @@ Important:
     console.log(`  Tool-use round ${i + 1}/${MAX_ROUNDS}...`);
 
     const response = await anthropic.messages.create({
-      model: "claude-sonnet-4-20250514",
+      model: process.env.ANTHROPIC_MODEL || "claude-sonnet-5-5",
       max_tokens: 3000,
       system: buildSystemPrompt(),
       tools: TOOLS,

@@ -224,6 +224,7 @@ export const PHOTO_LIBRARY = {
     "file_43---5eae66d5-bfbe-41da-a496-c720416e2eed.jpg",
   ],
   mountains: [
+    "purgatory-winter-pines.jpg",
     "alpenglow-sunset.jpg",
     "hero-mountain.jpg",
     "engineer-mountain.jpg",

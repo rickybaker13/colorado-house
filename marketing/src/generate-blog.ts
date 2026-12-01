@@ -1,299 +1,315 @@
 #!/usr/bin/env tsx
 // ============================================================
-// Blog Post Generator
+// "Stories from the San Juans" generator
 // ============================================================
-// Generates a long-form blog post using Claude API based on
-// the editorial calendar from the marketing plan.
+// Writes one long-form story about the mountains around
+// Purgatory: outdoor adventure, beauty, local festivals, small
+// towns, history and lore. Claude researches current facts with
+// web search, the draft is saved for review, and the owners get a
+// Telegram note.
 //
-// Usage: npm run generate-blog
-// Cron:  Runs weekly (Mondays) via GitHub Actions
+// Usage:  npm run generate-blog                     (next topic due)
+//         BLOG_TOPIC="Your own idea" npm run generate-blog
+// Cron:   1st and 15th of each month (GitHub Actions)
 // ============================================================
 
 import Anthropic from "@anthropic-ai/sdk";
-import {
-  PROPERTY,
-  BRAND_VOICE,
-  TARGET_MARKETS,
-  PHOTO_LIBRARY,
-  getCurrentSeason,
-  getCurrentMonth,
-} from "./config.js";
-import { insertBlogPost } from "./supabase.js";
+import { PROPERTY, BRAND_VOICE, PHOTO_LIBRARY, getCurrentSeason, getCurrentMonth } from "./config.js";
+import { insertBlogPost, supabase } from "./supabase.js";
 
 const anthropic = new Anthropic();
+const MODEL = process.env.ANTHROPIC_MODEL || "claude-sonnet-5-5";
 
-// Editorial calendar — topics from the marketing plan
-// The generator picks the next unwritten topic
-const EDITORIAL_CALENDAR = [
+type Topic = {
+  title: string;
+  slug: string;
+  angle: string; // what the story is about
+  keywords: string;
+  months: number[]; // months (1-12) when it is most timely to publish
+  featuredImage: string;
+};
+
+// Seasonal rotation. Months are when the story is most useful to read,
+// usually a few weeks ahead of the thing it describes.
+const STORIES: Topic[] = [
   {
-    title: "Escape the Texas Heat: A Summer Guide to Southwest Colorado",
-    slug: "escape-texas-heat-summer-guide",
-    keywords: "Texas to Colorado, summer mountain vacation, escape the heat, Durango summer",
-    targetMarket: "Texas",
-    featuredImage: "alpenglow-sunset.jpg",
+    title: "Silverton: Winter at the End of the Line",
+    slug: "silverton-winter-end-of-the-line",
+    angle: "The old mining town at the top of the railroad in its quiet season: history, the mines and saloons, Kendall Mountain, and what a winter visit feels like now",
+    keywords: "Silverton Colorado winter, Silverton history, Kendall Mountain, San Juan mining towns",
+    months: [12, 1, 2],
+    featuredImage: "purgatory-winter-pines.jpg",
   },
   {
-    title: "The Drive from Albuquerque to Durango: A Road Trip Guide",
-    slug: "albuquerque-to-durango-road-trip",
-    keywords: "Albuquerque to Durango drive, New Mexico to Colorado road trip, Durango road trip",
-    targetMarket: "New Mexico",
-    featuredImage: "alpine-valley.jpg",
+    title: "Ouray and the Ice: How a Gorge Became a Climbing Mecca",
+    slug: "ouray-ice-park-story",
+    angle: "Ouray, the 'Switzerland of America': the Ice Park, the Ouray Ice Festival, hot springs, and the town's Victorian history",
+    keywords: "Ouray Ice Park, Ouray Ice Festival, Ouray hot springs, Switzerland of America",
+    months: [12, 1],
+    featuredImage: "waterfall-gorge.jpg",
   },
   {
-    title: "Phoenix to Durango: Your Mountain Escape Playbook",
-    slug: "phoenix-to-durango-mountain-escape",
-    keywords: "Phoenix to Durango, Arizona mountain vacation, escape Phoenix heat",
-    targetMarket: "Arizona",
+    title: "Spring Skiing at Purgatory: Sunshine, Corn Snow and Closing Day",
+    slug: "spring-skiing-purgatory-closing-day",
+    angle: "Late-season skiing at Purgatory: corn snow, bluebird days, closing-day traditions, and spring in the valley",
+    keywords: "spring skiing Purgatory, Purgatory closing day, Durango spring break, corn snow",
+    months: [2, 3],
     featuredImage: "hero-mountain.jpg",
   },
   {
-    title: "Why Texans Love Durango (And Keep Coming Back)",
-    slug: "why-texans-love-durango",
-    keywords: "Texans in Durango, Texas Colorado vacation, Durango family vacation",
-    targetMarket: "Texas",
+    title: "The Durango Bluegrass Meltdown and a Town That Loves Its Music",
+    slug: "durango-bluegrass-meltdown",
+    angle: "Durango's spring bluegrass festival, its history, and the town's live-music culture",
+    keywords: "Durango Bluegrass Meltdown, Durango music festival, Durango in April",
+    months: [3],
     featuredImage: "durango-downtown-main.jpg",
   },
   {
-    title: "The 10 Best Hikes Near Purgatory Resort (By Difficulty)",
-    slug: "best-hikes-near-purgatory-resort",
-    keywords: "best hikes Purgatory, Durango hiking trails, hiking near Purgatory Resort",
-    targetMarket: "General",
-    featuredImage: "ice-lakes-trail-alpine.jpg",
-  },
-  {
-    title: "Skiing Purgatory with Kids: Everything You Need to Know",
-    slug: "skiing-purgatory-with-kids",
-    keywords: "Purgatory Resort kids, family ski trip Durango, kids ski free Purgatory",
-    targetMarket: "Families",
-    featuredImage: "exterior-1.jpg",
-  },
-  {
-    title: "A First-Timer's Guide to the Durango & Silverton Railroad",
-    slug: "durango-silverton-railroad-guide",
-    keywords: "Durango Silverton Railroad, narrow gauge railroad, Durango train ride",
-    targetMarket: "General",
+    title: "Racing the Train: The Legend of the Iron Horse Bicycle Classic",
+    slug: "iron-horse-bicycle-classic-legend",
+    angle: "How a bet between brothers about beating the train to Silverton became the Iron Horse, and what race weekend is like",
+    keywords: "Iron Horse Bicycle Classic, Durango to Silverton bike race, Memorial Day Durango",
+    months: [4, 5],
     featuredImage: "durango-downtown-main.jpg",
   },
   {
-    title: "Ice Lakes Basin: The Most Beautiful Hike in Colorado?",
-    slug: "ice-lakes-basin-hike-guide",
-    keywords: "Ice Lakes Basin hike, Ice Lakes Colorado, most beautiful hike Colorado",
-    targetMarket: "General",
-    featuredImage: "ice-lake-panoramic.jpg",
+    title: "Mesa Verde: The Cliff Dwellings and the People Who Built Them",
+    slug: "mesa-verde-cliff-dwellings-story",
+    angle: "The Ancestral Puebloan story at Mesa Verde, how to visit respectfully, and the best tours and viewpoints",
+    keywords: "Mesa Verde National Park, Cliff Palace, Ancestral Puebloans, Mesa Verde tours",
+    months: [4, 5, 9],
+    featuredImage: "mesa-verde-cliff-palace.jpg",
   },
   {
-    title: "What to Pack for a Mountain Vacation in Colorado (By Season)",
-    slug: "what-to-pack-mountain-vacation-colorado",
-    keywords: "packing list Colorado mountain, what to pack Durango, Colorado vacation essentials",
-    targetMarket: "General",
+    title: "The Durango & Silverton: 140-Plus Years of Steam in the Animas Canyon",
+    slug: "durango-silverton-railroad-history",
+    angle: "The railroad that founded Durango, the silver it hauled, and riding it today",
+    keywords: "Durango Silverton Narrow Gauge Railroad history, Animas River canyon train, Durango steam train",
+    months: [5, 6],
+    featuredImage: "durango-downtown-main.jpg",
+  },
+  {
+    title: "The Million Dollar Highway: Lore and Legends of US-550",
+    slug: "million-dollar-highway-lore",
+    angle: "The road from Durango over Coal Bank, Molas and Red Mountain passes to Ouray: how it got its name, mining history, and how to drive it",
+    keywords: "Million Dollar Highway, Red Mountain Pass, US 550 Colorado, San Juan Skyway",
+    months: [6, 9],
+    featuredImage: "engineer-mountain.jpg",
+  },
+  {
+    title: "Wildflower Season in the San Juans",
+    slug: "san-juan-wildflower-season",
+    angle: "Peak wildflower season: where the columbine and paintbrush bloom, the best meadows near Purgatory and Silverton, and how to see them",
+    keywords: "San Juan wildflowers, Colorado columbine, wildflower hikes Durango, Ice Lakes wildflowers",
+    months: [6, 7],
     featuredImage: "wildflower-meadow-peaks.jpg",
   },
   {
-    title: "Durango in Winter vs. Summer: When Should You Visit?",
-    slug: "durango-winter-vs-summer",
-    keywords: "Durango winter summer, best time visit Durango, Durango seasons",
-    targetMarket: "General",
-    featuredImage: "durango-downtown-winter.jpg",
+    title: "Hardrock 100: The Wildest Footrace in the San Juans",
+    slug: "hardrock-100-silverton-story",
+    angle: "The Hardrock Hundred out of Silverton: its history, the course over 13,000-foot passes, kissing the Hardrock, and watching it as a spectator",
+    keywords: "Hardrock 100, Silverton ultramarathon, Hardrock Hundred history",
+    months: [6, 7],
+    featuredImage: "ice-lakes-trail-alpine.jpg",
+  },
+  {
+    title: "Ghost Towns of the San Juans: Animas Forks and the Alpine Loop",
+    slug: "san-juan-ghost-towns-alpine-loop",
+    angle: "Mining-era ghost towns on and around the Alpine Loop: what's left, the stories behind them, and how to visit",
+    keywords: "Animas Forks ghost town, Alpine Loop Colorado, San Juan ghost towns",
+    months: [7, 8],
+    featuredImage: "alpine-valley.jpg",
+  },
+  {
+    title: "When the Aspens Turn: Fall Color Around Purgatory",
+    slug: "fall-colors-purgatory-aspens",
+    angle: "Peak aspen season: the best drives and hikes for fall color near Purgatory and Durango, timing, and the science of the gold",
+    keywords: "Durango fall colors, aspen leaves Colorado, San Juan Skyway fall, Purgatory fall",
+    months: [8, 9],
+    featuredImage: "alpenglow-sunset.jpg",
+  },
+  {
+    title: "Dark Skies Over the San Juans",
+    slug: "dark-skies-san-juans",
+    angle: "Stargazing near Purgatory and Durango: dark-sky places, meteor showers, and the Milky Way above 8,000 feet",
+    keywords: "Colorado stargazing, dark sky Durango, Milky Way San Juans, meteor shower Colorado",
+    months: [7, 8, 10],
+    featuredImage: "views-2.jpg",
+  },
+  {
+    title: "Small Towns of the Southwest Corner: Mancos, Dolores and Rico",
+    slug: "mancos-dolores-rico-small-towns",
+    angle: "Three small towns west of Durango: ranching and railroad history, local food and art, and why they're worth a day",
+    keywords: "Mancos Colorado, Dolores Colorado, Rico Colorado, Southwest Colorado small towns",
+    months: [5, 10],
+    featuredImage: "sunflowers-mountain-valley.jpg",
+  },
+  {
+    title: "Opening Day at Purgatory and the Start of Winter in the San Juans",
+    slug: "purgatory-opening-day-early-season",
+    angle: "Early season at Purgatory: opening day, the first storms, holiday traditions in Durango, and the Polar Express train",
+    keywords: "Purgatory opening day, early season skiing Colorado, Durango holidays",
+    months: [10, 11],
+    featuredImage: "purgatory-winter-pines.jpg",
+  },
+  {
+    title: "Hot Springs of the San Juans: Where to Soak After a Ski Day",
+    slug: "san-juan-hot-springs",
+    angle: "The hot springs within reach of Purgatory and Durango, their history and lore, and how to fit a soak into a ski trip",
+    keywords: "Durango hot springs, Pagosa Springs, Ouray hot springs, Colorado hot springs skiing",
+    months: [11, 12, 1],
+    featuredImage: "waterfall.jpg",
   },
 ];
 
-function buildBlogSystemPrompt(): string {
-  return `You are a travel writer creating blog content for ${PROPERTY.name}, a luxury vacation rental at Purgatory Resort near Durango, Colorado.
+const IMAGES: string[] = [...PHOTO_LIBRARY.mountains, ...PHOTO_LIBRARY.lakes, ...PHOTO_LIBRARY.trails, ...PHOTO_LIBRARY.durango, ...PHOTO_LIBRARY.exterior];
 
-## Property Details
-- Location: ${PROPERTY.location}
-- Elevation: ${PROPERTY.elevation}
-- Specs: ${PROPERTY.bedrooms} bedrooms, ${PROPERTY.bathrooms} baths, sleeps ${PROPERTY.maxGuests}
-- Website: ${PROPERTY.website}
-
-## Writing Style
-${BRAND_VOICE.tone.join(". ")}
-
-DO NOT: ${BRAND_VOICE.doNot.join(". ")}
-
-## Important Guidelines
-- Write 1,000-1,500 words
-- Use your own original voice — no generic travel writing
-- Include specific details: trail names, distances, elevations, restaurant names
-- End with a soft call-to-action mentioning the townhouse (not salesy)
-- Use H2 and H3 headings for structure
-- Write in markdown format
-- Include 2-4 images throughout the post using markdown syntax: ![descriptive alt text](filename.jpg)
-- Choose image filenames from this available photo library:
-  Mountains: ${PHOTO_LIBRARY.mountains.join(", ")}
-  Lakes: ${PHOTO_LIBRARY.lakes.join(", ")}
-  Trails: ${PHOTO_LIBRARY.trails.join(", ")}
-  Durango: ${PHOTO_LIBRARY.durango.join(", ")}
-  Exterior: ${PHOTO_LIBRARY.exterior.join(", ")}
-- Pick images that match the section content. Do NOT use HTML comments for image suggestions.
-- Focus on being genuinely useful — this should be a guide someone would bookmark
-- Target the specific audience mentioned in the brief`;
+async function writtenSlugs(): Promise<Set<string>> {
+  const { data, error } = await supabase.from("blog_posts").select("slug");
+  if (error) throw new Error(`Could not read blog_posts: ${error.message}`);
+  return new Set((data || []).map((r: { slug: string }) => r.slug));
 }
 
-async function generateBlogPost(topic: (typeof EDITORIAL_CALENDAR)[number]) {
-  const season = getCurrentSeason();
-  const month = getCurrentMonth();
+function slugify(s: string): string {
+  return s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 80);
+}
 
+// The next unwritten story that is timely this month or next; otherwise any unwritten one.
+function pickTopic(done: Set<string>): Topic | null {
+  const m = new Date().getMonth() + 1;
+  const next = (m % 12) + 1;
+  const open = STORIES.filter((t) => !done.has(t.slug));
+  return open.find((t) => t.months.includes(m)) || open.find((t) => t.months.includes(next)) || open[0] || null;
+}
+
+function systemPrompt(): string {
+  return `You write "Stories from the San Juans," the long-form story section of the website for ${PROPERTY.name}, a four-bedroom vacation home that sleeps 10, across from Purgatory Resort near Durango, Colorado (${PROPERTY.website}).
+
+Stories cover mountain adventure, the beauty of the San Juan Mountains, local festivals, the small towns, and local history and lore. They read like a knowledgeable friend who lives here telling a good story, not like a brochure.
+
+Voice: ${BRAND_VOICE.tone.join(". ")}.
+Avoid: ${BRAND_VOICE.doNot.join(". ")}.
+
+Accuracy rules (most important):
+- Use web search to check every date, schedule, price, name and statistic you include. Prefer official sources (event organizers, the town, the railroad, the National Park Service, the resort) and the local paper.
+- Only state a specific date or number if you found it in a source during this session. If the next edition's dates aren't published yet, say so and point readers to the official site.
+- Tell history and legends as they are told locally ("the story goes...") and don't invent quotes, people or anecdotes.
+- Don't copy sentences from sources. Write everything in your own words.
+
+House rules for the copy:
+- Call the house "Purgatory Townhouse". Never give its street address.
+- It is across from Purgatory Resort with a free on-demand ski shuttle; never call it ski-in/ski-out.
+- End with a short, warm paragraph about staying at the house, mentioning that booking directly through the website costs 15% less than the same nights on Airbnb. Don't quote nightly prices.
+- Never recommend competing lodging.
+
+Format:
+- Markdown, 1,100 to 1,600 words. Start with "## <title>", use ### subheadings, and include a short practical section (dates, tips, how to get there) where it fits.
+- Include 2 or 3 images as ![alt text](/images/<file>) using only these files: ${IMAGES.join(", ")}. Use each file at most once and pick ones that fit the section.
+- Link to official sites with normal markdown links.
+
+Output the finished story between <story> and </story>, then on its own line:
+EXCERPT_JSON: {"excerpt": "1-2 sentences under 160 characters", "keywords": "comma-separated SEO keywords"}`;
+}
+
+async function writeStory(t: Topic) {
+  const today = new Date().toISOString().slice(0, 10);
   const response = await anthropic.messages.create({
-    model: "claude-sonnet-4-20250514",
-    max_tokens: 4000,
-    system: buildBlogSystemPrompt(),
+    model: MODEL,
+    max_tokens: 8000,
+    system: systemPrompt(),
+    tools: [{ type: "web_search_20250305", name: "web_search", max_uses: 8 } as any],
     messages: [
       {
         role: "user",
-        content: `Write a blog post with this brief:
+        content: `Today is ${today} (${getCurrentMonth()}, ${getCurrentSeason()} season).
 
-Title: "${topic.title}"
-Target Keywords: ${topic.keywords}
-Target Market: ${topic.targetMarket}
-Current Season: ${season} (${month})
+Write this story:
+Title: ${t.title}
+What it's about: ${t.angle}
+Search keywords to work in naturally: ${t.keywords}
 
-Target Markets Context:
-${TARGET_MARKETS.primary.join(", ")} are our primary markets.
-${TARGET_MARKETS.secondary.join(", ")} are secondary.
-
-Available nearby attractions to reference:
-${PROPERTY.nearbyAttractions.join(", ")}
-
-Current season selling points:
-${PROPERTY.seasons[season].selling_points.join(", ")}
-
-Write the full blog post in markdown. Make it genuinely useful — the kind of post someone would share with friends planning a trip. Include specific actionable information.
-
-After the post, output this JSON block on its own line:
-EXCERPT_JSON: {"excerpt": "A 1-2 sentence excerpt for SEO meta description (under 160 chars)"}`,
+Research current details first, then write.`,
       },
     ],
   });
 
-  const text =
-    response.content[0].type === "text" ? response.content[0].text : "";
+  const text = response.content
+    .filter((b: any) => b.type === "text")
+    .map((b: any) => b.text)
+    .join("");
+  const story = text.match(/<story>([\s\S]*?)<\/story>/)?.[1]?.trim();
+  if (!story || story.length < 2000) throw new Error(`No usable story in the response (stop: ${response.stop_reason})`);
 
-  // Split the blog content from the excerpt JSON
-  const excerptMatch = text.match(/EXCERPT_JSON:\s*({.*})/);
-  let excerpt = `Read our guide: ${topic.title}`;
-  if (excerptMatch) {
+  let excerpt = t.angle.slice(0, 155);
+  let keywords = t.keywords;
+  const meta = text.match(/EXCERPT_JSON:\s*({.*})/);
+  if (meta) {
     try {
-      const parsed = JSON.parse(excerptMatch[1]);
-      excerpt = parsed.excerpt;
-    } catch { /* use default */ }
+      const j = JSON.parse(meta[1]);
+      excerpt = j.excerpt || excerpt;
+      keywords = j.keywords || keywords;
+    } catch { /* keep defaults */ }
   }
 
-  const blogContent = text.replace(/EXCERPT_JSON:.*$/s, "").trim();
-
-  // Resolve any image suggestions to actual images
-  const resolvedContent = await resolveImages(blogContent);
-
-  return { content: resolvedContent, excerpt };
+  // Drop any image the model invented (only files we actually host may appear).
+  const content = story.replace(/!\[([^\]]*)\]\(([^)]+)\)\n?/g, (m, _alt, src) =>
+    IMAGES.includes(String(src).replace(/^\/images\//, "")) ? m : ""
+  );
+  return { content, excerpt, keywords };
 }
 
-const ALL_LOCAL_IMAGES = [
-  ...PHOTO_LIBRARY.mountains,
-  ...PHOTO_LIBRARY.lakes,
-  ...PHOTO_LIBRARY.trails,
-  ...PHOTO_LIBRARY.durango,
-  ...PHOTO_LIBRARY.exterior,
-];
-
-async function searchPexels(query: string): Promise<string | null> {
-  const apiKey = process.env.PEXELS_API_KEY;
-  if (!apiKey) return null;
-  try {
-    const url = `https://api.pexels.com/v1/search?query=${encodeURIComponent(query)}&per_page=1&orientation=landscape`;
-    const res = await fetch(url, {
-      headers: { Authorization: apiKey },
-    });
-    if (!res.ok) return null;
-    const data = await res.json();
-    return data.photos?.[0]?.src?.large2x ?? null;
-  } catch {
-    return null;
-  }
-}
-
-async function resolveImages(content: string): Promise<string> {
-  // Find markdown images that reference local filenames not in our library
-  const imagePattern = /!\[([^\]]*)\]\(([^)]+)\)/g;
-  const usedImages = new Set<string>();
-  let result = content;
-
-  const matches = [...content.matchAll(imagePattern)];
-  for (const match of matches) {
-    const alt = match[1];
-    const src = match[2];
-
-    // If it's already a URL or a known local file, keep it (but track for dedup)
-    if (src.startsWith("http")) {
-      continue;
-    }
-    if (ALL_LOCAL_IMAGES.includes(src) && !usedImages.has(src)) {
-      usedImages.add(src);
-      continue;
-    }
-
-    // Duplicate local image or unknown file — replace with Pexels
-    const pexelsUrl = await searchPexels(`${alt || src} Colorado mountains`);
-    if (pexelsUrl) {
-      result = result.replace(match[0], `![${alt}](${pexelsUrl})`);
-    }
-  }
-
-  // Also resolve any HTML comment suggestions that Claude may have included
-  const commentPattern = /^<!--\s*Image\s*suggestion:\s*(.+?)\s*-->$/gim;
-  const commentMatches = [...result.matchAll(commentPattern)];
-  for (const match of commentMatches) {
-    const description = match[1];
-    const pexelsUrl = await searchPexels(`${description} Colorado mountains`);
-    if (pexelsUrl) {
-      result = result.replace(match[0], `![${description}](${pexelsUrl})`);
-    } else {
-      // Remove the comment rather than leave it visible
-      result = result.replace(match[0], "");
-    }
-  }
-
-  return result;
+async function notifyOwners(title: string, slug: string) {
+  const token = process.env.TELEGRAM_BOT_TOKEN;
+  const chat = process.env.TELEGRAM_CHAT_ID;
+  if (!token || !chat) return;
+  const text = `📝 New story draft: "${title}"\nReview and publish it at ${PROPERTY.website.replace(/\/$/, "")}/admin/blog\n(It goes live at /blog/${slug} once published.)`;
+  await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ chat_id: chat, text, disable_web_page_preview: true }),
+  }).catch((e) => console.warn("Telegram note failed:", e));
 }
 
 async function main() {
-  console.log("=== Purgatory Townhouse Blog Generator ===");
-  console.log(`Season: ${getCurrentSeason()} | Month: ${getCurrentMonth()}`);
-  console.log("");
+  console.log("=== Stories from the San Juans ===");
+  const done = await writtenSlugs();
 
-  // For now, pick a random topic from the calendar
-  // In production, track which topics have been written
-  const topic =
-    EDITORIAL_CALENDAR[Math.floor(Math.random() * EDITORIAL_CALENDAR.length)];
+  let topic: Topic | null;
+  const custom = process.env.BLOG_TOPIC?.trim();
+  if (custom) {
+    topic = {
+      title: custom,
+      slug: slugify(custom),
+      angle: process.env.BLOG_ANGLE?.trim() || custom,
+      keywords: process.env.BLOG_KEYWORDS?.trim() || custom,
+      months: [],
+      featuredImage: process.env.BLOG_IMAGE?.trim() || "hero-mountain.jpg",
+    };
+    if (done.has(topic.slug)) topic.slug = `${topic.slug}-${new Date().getFullYear()}`;
+  } else {
+    topic = pickTopic(done);
+  }
+  if (!topic) {
+    console.log("Every story on the list has been written. Add new topics to STORIES.");
+    return;
+  }
 
-  console.log(`Topic: ${topic.title}`);
-  console.log(`Keywords: ${topic.keywords}`);
-  console.log("");
-
-  console.log("Generating blog post with Claude...");
-  const { content, excerpt } = await generateBlogPost(topic);
-
-  console.log(`Generated ${content.length} characters`);
-  console.log(`Excerpt: ${excerpt}`);
-  console.log("");
-
-  // Save to Supabase as draft
+  console.log(`Topic: ${topic.title} (${topic.slug})`);
+  const { content, excerpt, keywords } = await writeStory(topic);
   const saved = await insertBlogPost({
     title: topic.title,
     slug: topic.slug,
     content,
     excerpt,
-    seo_keywords: topic.keywords,
+    seo_keywords: keywords,
     featured_image: topic.featuredImage,
     status: "draft",
   });
-
-  console.log(`Saved blog draft: ${(saved as any).id}`);
-  console.log("");
-  console.log("Done! Blog post saved as draft. Review it at:");
-  console.log("  https://supabase.com/dashboard → blog_posts table");
+  console.log(`Saved draft ${(saved as any).id}: ${content.length} characters`);
+  await notifyOwners(topic.title, topic.slug);
 }
 
 main().catch((err) => {
-  console.error("Blog generation failed:", err);
+  console.error("Story generation failed:", err);
   process.exit(1);
 });

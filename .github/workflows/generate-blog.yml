@@ -1,17 +1,25 @@
 # ============================================================
-# Weekly Blog Post Generation
+# Stories from the San Juans
 # ============================================================
-# Runs every Monday at 9am Mountain Time
-# Generates a long-form blog post as a draft for review
+# Runs on the 1st and 15th of each month at 9am Mountain Time.
+# Writes one researched story as a draft for review and sends
+# the owners a Telegram note. Run it by hand with an optional topic.
 # ============================================================
 
 name: Generate Blog Post
 
 on:
   schedule:
-    # 9am MT on Mondays = 4pm UTC Monday (winter)
-    - cron: '0 16 * * 1'
-  workflow_dispatch: # Allow manual triggers
+    # 9am MT on the 1st and 15th = 4pm UTC (winter)
+    - cron: '0 16 1,15 * *'
+  workflow_dispatch:
+    inputs:
+      topic:
+        description: 'Optional: your own story title (leave blank for the next one on the list)'
+        required: false
+      angle:
+        description: 'Optional: what the story should cover'
+        required: false
 
 jobs:
   generate-blog:
@@ -38,3 +46,7 @@ jobs:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          BLOG_TOPIC: ${{ inputs.topic }}
+          BLOG_ANGLE: ${{ inputs.angle }}
