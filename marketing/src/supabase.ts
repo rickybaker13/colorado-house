@@ -115,6 +115,7 @@ export interface AgentInstruction {
   type: "directive" | "one-time" | "announcement";
   is_active: boolean;
   expires_at: string | null;
+  starts_at: string | null;
   created_at: string;
 }
 
@@ -131,7 +132,11 @@ export async function getActiveInstructions(): Promise<AgentInstruction[]> {
     console.warn("Failed to fetch agent instructions:", error.message);
     return [];
   }
-  return data || [];
+  // Scheduled rows (starts_at in the future) stay dormant until their date.
+  return (data || []).filter(
+    (row: AgentInstruction) =>
+      !row.starts_at || new Date(row.starts_at).getTime() <= Date.now()
+  );
 }
 
 export async function deactivateInstruction(id: string): Promise<void> {
