@@ -1,6 +1,13 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
+  // Machine-readable discovery files for AI agents and payment indexers.
+  async rewrites() {
+    return [
+      { source: "/.well-known/x402", destination: "/api/well-known/x402" },
+      { source: "/.well-known/mcp.json", destination: "/api/well-known/mcp" },
+    ];
+  },
   turbopack: {
     root: ".",
   },
