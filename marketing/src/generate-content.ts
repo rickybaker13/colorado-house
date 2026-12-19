@@ -256,7 +256,7 @@ async function main() {
       content: post.caption,
       hashtags,
       image_filename: "",
-      content_theme: post.theme,
+      content_theme: post.theme?.trim() || (announcement ? "announcement" : "general"),
       status: "draft",
       photo_id: photo.id,
       photo_ids: slides.map((p) => p.id),
@@ -276,7 +276,7 @@ async function main() {
     draft.id,
     await Promise.all(slides.map((p) => downloadPhoto(p.storage_path))),
     `${post.caption}\n\n${hashtags}`,
-    `Theme: ${post.theme}${announcement ? " (announcement)" : ""}${slides.length > 1 ? `, ${slides.length}-photo carousel` : ""}`,
+    `Theme: ${post.theme?.trim() || (announcement ? "announcement" : "general")}${announcement ? " (announcement)" : ""}${slides.length > 1 ? `, ${slides.length}-photo carousel` : ""}`,
   );
   await supabase.from("social_posts").update({ telegram_message_id: messageId }).eq("id", draft.id);
 
