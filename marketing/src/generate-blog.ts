@@ -16,6 +16,8 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { PROPERTY, BRAND_VOICE, PHOTO_LIBRARY, getCurrentSeason, getCurrentMonth } from "./config.js";
 import { insertBlogPost, supabase } from "./supabase.js";
+import { downloadPhoto } from "./photos.js";
+import sharp from "sharp";
 
 const anthropic = new Anthropic();
 const MODEL = process.env.ANTHROPIC_MODEL || "claude-sonnet-5-5";
@@ -270,6 +272,53 @@ async function notifyOwners(title: string, slug: string) {
   }).catch((e) => console.warn("Telegram note failed:", e));
 }
 
+// Pick the story's picture. The topic's own image is used unless a recent story already
+// has it; then a fresh in-season photo from the Drive library is used instead, copied
+// into the public bucket so the site can show it.
+async function chooseFeaturedImage(topic: Topic): Promise<string> {
+  const { data: recent } = await supabase
+    .from("blog_posts")
+    .select("featured_image")
+    .order("created_at", { ascending: false })
+    .limit(8);
+  const recentImages = (recent ?? []).map((r: { featured_image: string | null }) => r.featured_image || "");
+  const lastThree = recentImages.slice(0, 3);
+  if (!lastThree.includes(topic.featuredImage)) return topic.featuredImage;
+
+  try {
+    const season = getCurrentSeason();
+    const { data: photos } = await supabase
+      .from("photo_library")
+      .select("id, storage_path, width, height, quality, season, subject")
+      .eq("status", "ready")
+      .eq("recognizable_people", false)
+      .in("season", [season, "any"])
+      .gte("quality", 7);
+    const fresh = (photos ?? [])
+      .filter((p: any) => (p.width ?? 0) >= (p.height ?? 0)) // landscape only
+      .filter((p: any) => !recentImages.some((u) => u.includes(p.id)))
+      .sort((a: any, b: any) => (b.quality ?? 0) - (a.quality ?? 0));
+    const pick = fresh[0] as { id: string; storage_path: string; subject: string } | undefined;
+    if (!pick) {
+      console.log(`No unused ${season} library photo; keeping ${topic.featuredImage}.`);
+      return topic.featuredImage;
+    }
+    const jpg = await sharp(await downloadPhoto(pick.storage_path))
+      .resize({ width: 2000, withoutEnlargement: true })
+      .jpeg({ quality: 85 })
+      .toBuffer();
+    const path = `blog/${pick.id}.jpg`;
+    const { error } = await supabase.storage.from("social-uploads").upload(path, jpg, { contentType: "image/jpeg", upsert: true });
+    if (error) throw new Error(error.message);
+    const { data: pub } = supabase.storage.from("social-uploads").getPublicUrl(path);
+    console.log(`Featured image: library photo (${pick.subject}).`);
+    return pub.publicUrl;
+  } catch (e) {
+    console.warn("Library photo failed, keeping the topic image:", e);
+    return topic.featuredImage;
+  }
+}
+
 async function main() {
   console.log("=== Stories from the San Juans ===");
   const done = await writtenSlugs();
@@ -296,13 +345,14 @@ async function main() {
 
   console.log(`Topic: ${topic.title} (${topic.slug})`);
   const { content, excerpt, keywords } = await writeStory(topic);
+  const featuredImage = await chooseFeaturedImage(topic);
   const saved = await insertBlogPost({
     title: topic.title,
     slug: topic.slug,
     content,
     excerpt,
     seo_keywords: keywords,
-    featured_image: topic.featuredImage,
+    featured_image: featuredImage,
     status: "draft",
   });
   console.log(`Saved draft ${(saved as any).id}: ${content.length} characters`);
