@@ -72,7 +72,6 @@ async function downloadImage(url: string): Promise<{ blob: Blob; filename: strin
 
 const PLATFORM_MAP: Record<string, string> = {
   instagram: 'instagram',
-  facebook: 'facebook',
   pinterest: 'pinterest',
   x: 'x',
 }

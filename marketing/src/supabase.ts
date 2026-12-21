@@ -49,6 +49,7 @@ export async function getApprovedPosts(): Promise<SocialPost[]> {
     .from("social_posts")
     .select("*")
     .eq("status", "approved")
+    .neq("platform", "facebook") // no longer posting to Facebook
     .order("created_at", { ascending: true });
 
   if (error) throw new Error(`Failed to fetch approved posts: ${error.message}`);

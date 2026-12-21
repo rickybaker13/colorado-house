@@ -33,10 +33,10 @@ if (!UPLOAD_POST_PROFILE) {
 
 const API_BASE = "https://api.upload-post.com/api";
 
-// Map our platform names to Upload-Post platform identifiers
+// Map our platform names to Upload-Post platform identifiers.
+// Facebook is deliberately absent: the owner no longer posts there.
 const PLATFORM_MAP: Record<string, string> = {
   instagram: "instagram",
-  facebook: "facebook",
   pinterest: "pinterest",
   x: "x",
 };

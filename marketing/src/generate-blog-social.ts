@@ -174,10 +174,6 @@ Generate posts in this exact JSON format (no markdown, just raw JSON):
     "content": "Caption (2-4 sentences, tease the blog content, include call to read full article via 'link in bio')",
     "hashtags": "space-separated hashtags (18 total)"
   },
-  "facebook": {
-    "content": "Post (3-5 sentences, conversational, include the direct blog URL: ${blogUrl}, ask an engaging question)",
-    "hashtags": "space-separated hashtags (3 total)"
-  },
   "pinterest": {
     "content": "Pin description (2-3 sentences, keyword-rich, reference the article, include blog URL)",
     "hashtags": ""
@@ -191,7 +187,6 @@ Generate posts in this exact JSON format (no markdown, just raw JSON):
 
 Important:
 - Instagram: Tease a vivid detail, direct to "link in bio" (don't put the URL in the caption)
-- Facebook: Include the FULL blog URL (${blogUrl}) so it generates a link preview
 - Pinterest: Keyword-rich, include the URL for click-through
 - X: Keep it punchy with the shortened blog URL, make them curious
 - Each platform MUST use a different angle/detail from the blog`;
@@ -330,7 +325,8 @@ async function main() {
   const result = await generateBlogPromotion(targetPost, promotionRound);
 
   // Save posts to Supabase as drafts
-  const platforms = ["instagram", "facebook", "pinterest", "x"] as const;
+  // Facebook was dropped: the owner no longer posts there.
+  const platforms = ["instagram", "pinterest", "x"] as const;
   const contentTheme = `blog_promotion_${targetPost.slug}_r${promotionRound}`;
 
   // Use blog's featured image as default

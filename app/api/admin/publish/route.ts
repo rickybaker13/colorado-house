@@ -23,7 +23,6 @@ const WEBSITE = 'https://colorado-house.vercel.app'
 
 const PLATFORM_MAP: Record<string, string> = {
   instagram: 'instagram',
-  facebook: 'facebook',
   pinterest: 'pinterest',
   x: 'x',
 }
