@@ -13,6 +13,7 @@ import { methodLabel } from '@/lib/payments/methods';
 import { getServiceClient } from '@/lib/supabase';
 import { sendTelegramText } from '@/lib/notify';
 import { releaseDamageOnCancel, type Booking } from '@/lib/payments/stay';
+import { cancellation, payment, recordEvents, type BookingEvent } from '@/lib/booking-receipt';
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 const money = (n: number) => `$${n.toLocaleString('en-US', { minimumFractionDigits: n % 1 ? 2 : 0, maximumFractionDigits: 2 })}`;
@@ -94,6 +95,7 @@ export async function cancelWithRefund(b: Booking, amount?: number): Promise<str
   const p = previewRefund(b);
   const want = round2(Math.max(0, Math.min(amount ?? p.policyRefund, p.paid)));
   const notes: string[] = [];
+  const refunds: BookingEvent[] = [];
   let refunded = 0;
 
   // Card payments: the balance payment first, then the deposit.
@@ -105,15 +107,18 @@ export async function cancelWithRefund(b: Booking, amount?: number): Promise<str
       await refund(id, part, 'Booking cancelled');
       refunded = round2(refunded + part);
       left = round2(left - part);
+      refunds.push(payment('refund_sent', { amount: part, method: 'credit_card', reference: id, note: `Part of the ${label}` }));
     } catch (err) {
       console.error(`Refund of ${label} failed`, b.id, err);
       notes.push(`⚠️ Couldn't refund ${money(part)} of the ${label} automatically. Refund it in the Square dashboard.`);
+      refunds.push(payment('refund_failed', { amount: part, method: 'credit_card', note: `Part of the ${label}` }));
     }
   }
   if (refunded > 0) notes.push(`💸 Refunded ${money(refunded)} to the guest's card.`);
   const byHand = round2(want - splitRefund(b, want).byCard);
   if (byHand > 0) {
     notes.push(`↩️ Send ${money(byHand)} back to the guest by ${p.method} (paid outside Square).`);
+    refunds.push(payment('refund_due_by_hand', { amount: byHand, method: String(b.payment_method), ownerSaysSo: true }));
   }
   if (want === 0) notes.push(p.percent === 0 ? 'No refund under the cancellation policy.' : 'Nothing was paid, so nothing to refund.');
 
@@ -125,5 +130,6 @@ export async function cancelWithRefund(b: Booking, amount?: number): Promise<str
 
   const summary = `${p.rule}.\n${notes.join('\n')}${damage}`;
   await sendTelegramText(`🚫 CANCELLED\n${b.guest_name}, ${b.check_in} → ${b.check_out}\n${summary}`).catch(() => {});
+  await recordEvents(b.id, [cancellation({ rule: p.rule, check_in: b.check_in, today: todayAtProperty() }), ...refunds]);
   return summary;
 }

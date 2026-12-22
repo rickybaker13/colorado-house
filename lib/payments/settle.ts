@@ -2,6 +2,7 @@
 // it only changes a booking that is approved and still awaiting payment.
 import { getServiceClient } from '@/lib/supabase';
 import { sendTelegramText } from '@/lib/notify';
+import { payment, recordEvents } from '@/lib/booking-receipt';
 
 export async function confirmDeposit(
   bookingId: string,
@@ -32,5 +33,6 @@ export async function confirmDeposit(
   await sendTelegramText(
     `⚡ DEPOSIT RECEIVED via ${opts.via}\n${b.guest_name}, ${b.check_in} → ${b.check_out}\n$${deposit}. Booking is now confirmed.\nRef: ${opts.reference}`
   ).catch((e) => console.error('Telegram alert failed:', e));
+  await recordEvents(bookingId, [payment('deposit_paid', { amount: deposit, method: opts.via, reference: opts.reference })]);
   return 'confirmed';
 }

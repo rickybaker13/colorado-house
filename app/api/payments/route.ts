@@ -20,6 +20,7 @@ import { squareClient, squareErrorMessage, squareLocationId } from "@/lib/paymen
 import { verifyBookingToken } from "@/lib/payments/link";
 import { getServiceClient } from "@/lib/supabase";
 import { sendTelegramText } from "@/lib/notify";
+import { payment as paymentEvent, recordEvents } from "@/lib/booking-receipt";
 import { balanceFormOpen, damageFormOpen, payBalanceWithCard, payDamageWithCard, saveCardFromPayment } from "@/lib/payments/stay";
 
 interface Body {
@@ -121,6 +122,7 @@ async function payApprovedBooking(body: Body) {
   await sendTelegramText(
     `💳 DEPOSIT PAID BY CARD\n${booking.guest_name}, ${booking.check_in} → ${booking.check_out}\n$${deposit} charged. Booking is now confirmed.\nSquare payment: ${payment.id}`
   ).catch((e) => console.error("Telegram alert failed:", e));
+  await recordEvents(booking.id, [paymentEvent("deposit_paid", { amount: deposit, method: "credit_card", reference: payment.id })]);
   return json({ success: true, paymentId: payment.id, depositAmount: deposit, confirmed: true });
 }
 
