@@ -3,6 +3,7 @@ import * as z from 'zod/v4';
 import { getServiceClient } from '@/lib/supabase';
 import { sendTelegramNotification } from '@/lib/notify';
 import { getBlockedNights, HOLDING_STATUSES } from './availability';
+import { recordRequest } from '@/lib/booking-receipt';
 import { addDays, stayNights, todayAtProperty, validateStay } from './dates';
 import { logAgentCall } from './log';
 import { buildQuote, getRentalConfig } from './pricing';
@@ -341,6 +342,21 @@ export function createRentalServer(request?: Request): McpServer {
       } catch (err) {
         console.error('Telegram notification error:', err);
       }
+
+      await recordRequest(
+        {
+          id: booking.id,
+          guest_name: a.guest_name,
+          guest_email: a.guest_email,
+          guest_phone: a.guest_phone ?? null,
+          payment_method: a.payment_method,
+          btc_discount: btc ? btc.discount : 0,
+          final_total: finalTotal,
+          damage_deposit: cfg.damageDeposit,
+        },
+        quote,
+        { source: 'agent', agentName: a.agent_name },
+      );
 
       return {
         request_id: booking.id,

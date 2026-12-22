@@ -4,6 +4,8 @@ import { createSupabaseServerClient } from '@/lib/supabase-server'
 import { releaseDamageOnCancel, settleDamage } from '@/lib/payments/stay'
 import { cancelWithRefund, previewRefund } from '@/lib/payments/cancel'
 import { sendTelegramText } from '@/lib/notify'
+import { cancellation, decision, eraseReceiptDetails, recordEvents, statusChange } from '@/lib/booking-receipt'
+import { todayAtProperty } from '@/lib/agent/dates'
 
 async function verifyAdmin() {
   const supabase = await createSupabaseServerClient()
@@ -97,9 +99,9 @@ export async function PATCH(request: NextRequest) {
       return NextResponse.json({ ...data, note })
     }
 
+    const { data: before } = await supabase.from('bookings').select('*').eq('id', id).single()
     if (status === 'cancelled' || status === 'denied') {
       // Give back any damage deposit taken for this stay.
-      const { data: before } = await supabase.from('bookings').select('*').eq('id', id).single()
       if (before) {
         const note = await releaseDamageOnCancel(before)
         if (note) await sendTelegramText(`${before.guest_name}, ${before.check_in} → ${before.check_out} ${status}.${note}`).catch(() => {})
@@ -114,6 +116,15 @@ export async function PATCH(request: NextRequest) {
 
     if (error) {
       return NextResponse.json({ error: error.message }, { status: 500 })
+    }
+    if (before && before.status !== status) {
+      await recordEvents(id, [
+        status === 'cancelled'
+          ? cancellation({ check_in: before.check_in, today: todayAtProperty() })
+          : status === 'denied' || (status === 'confirmed' && before.status === 'pending_approval')
+            ? decision(status === 'denied' ? 'denied' : 'approved', { via: 'admin' })
+            : statusChange(before.status, status),
+      ])
     }
     return NextResponse.json(data)
   } catch (err) {
@@ -131,6 +142,11 @@ export async function DELETE(request: NextRequest) {
 
     if (!id) {
       return NextResponse.json({ error: 'Missing booking id' }, { status: 400 })
+    }
+
+    // The receipt outlives the booking, but the guest's details must not.
+    if (!(await eraseReceiptDetails(id))) {
+      return NextResponse.json({ error: "Couldn't erase the guest's details from the receipt, so nothing was deleted. Please try again." }, { status: 500 })
     }
 
     const supabase = getServiceClient()

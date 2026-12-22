@@ -18,6 +18,7 @@ import { bookingStatusUrl } from '@/lib/payments/link';
 import { methodLabel } from '@/lib/payments/methods';
 import { getServiceClient } from '@/lib/supabase';
 import { sendTelegramText } from '@/lib/notify';
+import { payment as paymentEvent, recordEvents } from '@/lib/booking-receipt';
 
 /** Stays this long or shorter get a card hold; longer stays are charged and refunded. */
 export const MAX_HOLD_NIGHTS = 4;
@@ -137,10 +138,12 @@ export async function processBalance(b: Booking): Promise<string> {
       });
       await update(b.id, { balance_status: 'charged', balance_payment_id: paymentId, balance_paid_at: new Date().toISOString(), payment_status: 'paid_in_full' });
       await sendTelegramText(`💳 BALANCE CHARGED\n${who(b)}\n${money(balance)} charged to the card on file. Paid in full.`);
+      await recordEvents(b.id, [paymentEvent('balance_paid', { amount: balance, method: 'credit_card', reference: paymentId })]);
       return 'balance charged';
     } catch (err) {
       console.error('Balance charge failed', b.id, err);
       await update(b.id, { balance_status: 'failed' });
+      await recordEvents(b.id, [paymentEvent('balance_charge_failed', { amount: balance, method: 'credit_card' })]);
       await sendTelegramText(
         `⚠️ BALANCE CARD CHARGE FAILED\n${who(b)}\n${money(balance)} couldn't be charged to the saved card.\n` +
           `The guest can pay it by card on their booking page; email them this link:\n${bookingStatusUrl(b.id)}`,
@@ -176,6 +179,7 @@ export async function markBalanceReceived(b: Booking): Promise<string> {
     note += ` Damage deposit ${money(Number(b.damage_deposit))} received; you'll be asked about it after checkout.`;
   }
   await update(b.id, fields);
+  await recordEvents(b.id, [paymentEvent('balance_paid', { amount: balanceOf(b), method: b.payment_method, ownerSaysSo: true })]);
   return note;
 }
 
@@ -191,6 +195,7 @@ export async function payBalanceWithCard(b: Booking, sourceId: string): Promise<
   await update(b.id, { balance_status: 'charged', balance_payment_id: paymentId, balance_paid_at: new Date().toISOString(), payment_status: 'paid_in_full', payment_method: 'credit_card' });
   await saveCardFromPayment(b, paymentId);
   await sendTelegramText(`💳 BALANCE PAID BY CARD (booking page)\n${who(b)}\n${money(balance)} charged. Paid in full.`);
+  await recordEvents(b.id, [paymentEvent('balance_paid', { amount: balance, method: 'credit_card', reference: paymentId })]);
   return balance;
 }
 

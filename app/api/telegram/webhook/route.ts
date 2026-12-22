@@ -7,6 +7,7 @@ import { squareClient } from "@/lib/payments/square";
 import { bookingStatusUrl } from "@/lib/payments/link";
 import { methodLabel } from "@/lib/payments/methods";
 import { markBalanceReceived, markDamageReturned, returnedKeyboard, saveCardFromPayment, settleDamage } from "@/lib/payments/stay";
+import { decision, payment as paymentEvent, recordEvents } from "@/lib/booking-receipt";
 
 // Damage-deposit buttons: how much to keep.
 const DAMAGE_ACTIONS: Record<string, number | "all"> = { dmgrel: 0, dmg100: 100, dmg250: 250, dmgall: "all" };
@@ -221,6 +222,7 @@ export async function POST(request: NextRequest) {
       await supabase.from("bookings").update({ status: "confirmed", payment_status: "deposit_paid", deposit_amount: deposit }).eq("id", bookingId);
       await editTelegramMessage(chatId, messageId, `✅ CONFIRMED (deposit received)\n\n${summary}\n💰 Deposit $${deposit} received. Balance $${(Number(booking.final_total) - deposit).toFixed(2)} due 30 days before check-in.`);
       await answerCallback(callback.id, "Marked as paid. Booking confirmed.");
+      await recordEvents(bookingId, [paymentEvent("deposit_paid", { amount: deposit, method: booking.payment_method, ownerSaysSo: true })]);
       return Response.json({ ok: true });
     }
 
@@ -258,6 +260,10 @@ export async function POST(request: NextRequest) {
           await saveCardFromPayment(booking, booking.square_payment_id);
           await editTelegramMessage(chatId, messageId, `✅ APPROVED & CONFIRMED\n\n${summary}\n💳 Deposit $${booking.deposit_amount} charged. Balance due 30 days before check-in.\n\nGuest's booking page: ${statusUrl}`);
           await answerCallback(callback.id, "Approved. Deposit charged.");
+          await recordEvents(bookingId, [
+            decision("approved", { via: "telegram", from: callback.from }),
+            paymentEvent("deposit_paid", { amount: Number(booking.deposit_amount), method: "credit_card", reference: booking.square_payment_id }),
+          ]);
         } catch (err) {
           console.error("Square capture failed:", err);
           await supabase.from("bookings").update({ status: "requested", payment_status: "pending", deposit_amount: 0 }).eq("id", bookingId);
@@ -268,6 +274,10 @@ export async function POST(request: NextRequest) {
             paidKeyboard(bookingId)
           );
           await answerCallback(callback.id, "Approved, but the card couldn't be charged");
+          await recordEvents(bookingId, [
+            decision("approved", { via: "telegram", from: callback.from }),
+            paymentEvent("deposit_charge_failed", { amount: Number(booking.deposit_amount), method: "credit_card" }),
+          ]);
         }
         return Response.json({ ok: true });
       }
@@ -277,6 +287,7 @@ export async function POST(request: NextRequest) {
         await supabase.from("bookings").update({ status: "confirmed" }).eq("id", bookingId);
         await editTelegramMessage(chatId, messageId, `✅ APPROVED & CONFIRMED\n\n${summary}\n💳 Deposit $${booking.deposit_amount} already paid.\n\nGuest's booking page: ${statusUrl}`);
         await answerCallback(callback.id, "Approved");
+        await recordEvents(bookingId, [decision("approved", { via: "telegram", from: callback.from })]);
         return Response.json({ ok: true });
       }
 
@@ -290,15 +301,18 @@ export async function POST(request: NextRequest) {
         paidKeyboard(bookingId)
       );
       await answerCallback(callback.id, "Approved. Send the guest their link.");
+      await recordEvents(bookingId, [decision("approved", { via: "telegram", from: callback.from })]);
       return Response.json({ ok: true });
     }
 
     // ── Deny: release a card hold, or refund an older charged deposit ──
     let paymentNote = "";
+    const refundEvents: ReturnType<typeof paymentEvent>[] = [];
     if (booking.square_payment_id && booking.payment_status === "deposit_held") {
       try {
         await squareClient.payments.cancel({ paymentId: booking.square_payment_id });
         paymentNote = `\n💳 Card hold of $${booking.deposit_amount} released. The guest was never charged.`;
+        refundEvents.push(paymentEvent("deposit_hold_released", { amount: Number(booking.deposit_amount), method: "credit_card", reference: booking.square_payment_id }));
       } catch (err) {
         console.error("Square cancel failed:", err);
         paymentNote = "\n⚠️ Couldn't release the card hold automatically. Cancel it in the Square dashboard (it also lapses on its own after 7 days).";
@@ -311,12 +325,15 @@ export async function POST(request: NextRequest) {
           amountMoney: { amount: BigInt(Math.round(booking.deposit_amount * 100)), currency: "USD" },
           reason: "Booking denied by host",
         });
-        paymentNote = refund && ["COMPLETED", "PENDING", "APPROVED"].includes(refund.status ?? "")
+        const refundOk = Boolean(refund && ["COMPLETED", "PENDING", "APPROVED"].includes(refund.status ?? ""));
+        refundEvents.push(paymentEvent(refundOk ? "refund_sent" : "refund_failed", { amount: Number(booking.deposit_amount), method: "credit_card", reference: booking.square_payment_id }));
+        paymentNote = refund && refundOk
           ? `\n💸 Deposit of $${booking.deposit_amount} refunded (${refund.status})`
           : `\n⚠️ Refund status: ${refund?.status || "unknown"}. Check the Square dashboard.`;
       } catch (refundErr) {
         console.error("Square refund failed:", refundErr);
         paymentNote = "\n⚠️ Auto-refund failed. Refund manually in the Square dashboard.";
+        refundEvents.push(paymentEvent("refund_failed", { amount: Number(booking.deposit_amount), method: "credit_card", reference: booking.square_payment_id }));
       }
     }
 
@@ -326,6 +343,7 @@ export async function POST(request: NextRequest) {
       .eq("id", bookingId);
     await editTelegramMessage(chatId, messageId, `❌ DENIED\n\n${summary}${paymentNote}`);
     await answerCallback(callback.id, "Booking denied");
+    await recordEvents(bookingId, [decision("denied", { via: "telegram", from: callback.from }), ...refundEvents]);
     return Response.json({ ok: true });
   } catch (err) {
     console.error("Telegram webhook error:", err);

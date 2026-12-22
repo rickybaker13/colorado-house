@@ -6,6 +6,7 @@ const nextConfig: NextConfig = {
     return [
       { source: "/.well-known/x402", destination: "/api/well-known/x402" },
       { source: "/.well-known/mcp.json", destination: "/api/well-known/mcp" },
+      { source: "/.well-known/receipt-keys.json", destination: "/api/well-known/receipt-keys" },
     ];
   },
   turbopack: {

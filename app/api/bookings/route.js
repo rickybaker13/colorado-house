@@ -8,6 +8,7 @@ import { priceStay, StayError } from "@/lib/payments/price";
 import { squareClient } from "@/lib/payments/square";
 import { bookingStatusUrl } from "@/lib/payments/link";
 import { saveCardFromPayment } from "@/lib/payments/stay";
+import { recordRequest } from "@/lib/booking-receipt";
 
 const json = (body, status = 200) => Response.json(body, { status });
 
@@ -130,6 +131,12 @@ export async function POST(request) {
     } catch (err) {
       console.error("Telegram notification error:", err);
     }
+
+    await recordRequest(
+      { ...row, id: booking.id, deposit_held: savedFrom ? { amount: deposit, reference: savedFrom } : null },
+      quote,
+      { source: "website" }
+    );
 
     return json(
       {
