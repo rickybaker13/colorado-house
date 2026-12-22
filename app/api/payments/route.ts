@@ -16,7 +16,7 @@ import { checkStay } from "@/lib/agent/availability";
 import { ISO_DATE } from "@/lib/agent/dates";
 import { cardEnabled } from "@/lib/payments/methods";
 import { priceStay, StayError } from "@/lib/payments/price";
-import { squareClient, squareErrorMessage, squareLocationId } from "@/lib/payments/square";
+import { PAYMENT_UNCLEAR_MESSAGE, PaymentUnclearError, payOnce, paymentTag, squareClient, squareErrorMessage, squareLocationId } from "@/lib/payments/square";
 import { verifyBookingToken } from "@/lib/payments/link";
 import { getServiceClient } from "@/lib/supabase";
 import { sendTelegramText } from "@/lib/notify";
@@ -90,6 +90,16 @@ async function holdNewRequest(body: Body) {
   return json({ error: "Your card was declined. Please check the details or try another card." }, 400);
 }
 
+/** Tell the guest to wait rather than pay again, and ask the owners to look. */
+async function unclear(booking: { guest_name: string; check_in: string; check_out: string }, what: string) {
+  await sendTelegramText(
+    `⏳ PAYMENT NOT CONFIRMED\n${booking.guest_name}, ${booking.check_in} → ${booking.check_out}\n` +
+      `The guest tried to pay the ${what} by card, and the site can't tell whether it went through, or couldn't save it. ` +
+      `Check the Square dashboard before asking them to pay again.`
+  );
+  return json({ error: PAYMENT_UNCLEAR_MESSAGE }, 503);
+}
+
 async function payApprovedBooking(body: Body) {
   if (!verifyBookingToken(body.bookingId!, body.token)) return json({ error: "This payment link is not valid." }, 403);
   const supabase = getServiceClient();
@@ -100,29 +110,38 @@ async function payApprovedBooking(body: Body) {
   }
 
   const depositCents = BigInt(Math.round(Number(booking.final_total) * 50));
-  const { payment } = await squareClient.payments.create({
-    sourceId: body.sourceId!,
-    idempotencyKey: `deposit-${booking.id}`, // one deposit per booking, even on double-click
-    locationId: squareLocationId(),
-    amountMoney: { amount: depositCents, currency: "USD" },
-    autocomplete: true,
-    note: `Purgatory Townhouse deposit: ${booking.guest_name}, ${booking.check_in} to ${booking.check_out}`.slice(0, 500),
-    buyerEmailAddress: booking.guest_email,
-  });
+  let payment;
+  try {
+    payment = await payOnce(paymentTag("dep", booking.id), {
+      sourceId: body.sourceId!,
+      locationId: squareLocationId(),
+      amountMoney: { amount: depositCents, currency: "USD" },
+      autocomplete: true,
+      note: `Purgatory Townhouse deposit: ${booking.guest_name}, ${booking.check_in} to ${booking.check_out}`.slice(0, 500),
+      buyerEmailAddress: booking.guest_email,
+    });
+  } catch (err) {
+    if (err instanceof PaymentUnclearError) return unclear(booking, "deposit");
+    throw err;
+  }
   if (!payment?.id || payment.status !== "COMPLETED") {
     return json({ error: "Your card was declined. Please check the details or try another card." }, 400);
   }
 
   const deposit = Number(depositCents) / 100;
-  await supabase
+  const { error: saveErr } = await supabase
     .from("bookings")
     .update({ status: "confirmed", payment_status: "deposit_paid", square_payment_id: payment.id, deposit_amount: deposit, payment_method: "credit_card" })
     .eq("id", booking.id);
+  if (saveErr) {
+    console.error("Deposit charged but not saved:", booking.id, payment.id, saveErr);
+    return unclear(booking, "deposit");
+  }
+  await recordEvents(booking.id, [paymentEvent("deposit_paid", { amount: deposit, method: "credit_card", reference: payment.id })]);
   await saveCardFromPayment(booking, payment.id);
   await sendTelegramText(
     `💳 DEPOSIT PAID BY CARD\n${booking.guest_name}, ${booking.check_in} → ${booking.check_out}\n$${deposit} charged. Booking is now confirmed.\nSquare payment: ${payment.id}`
-  ).catch((e) => console.error("Telegram alert failed:", e));
-  await recordEvents(booking.id, [paymentEvent("deposit_paid", { amount: deposit, method: "credit_card", reference: payment.id })]);
+  );
   return json({ success: true, paymentId: payment.id, depositAmount: deposit, confirmed: true });
 }
 
@@ -141,6 +160,7 @@ async function payLater(body: Body) {
     return json({ success: true, amount, held: method === "hold" });
   } catch (err) {
     console.error("Booking page card payment failed:", err);
+    if (err instanceof PaymentUnclearError) return unclear(booking, body.purpose === "balance" ? "balance" : "damage deposit");
     return json({ error: squareErrorMessage(err, "Your card was declined. Please check the details or try another card.") }, 400);
   }
 }
