@@ -13,7 +13,7 @@
 // crypto) and returned by hand; Telegram reminds the owners.
 import { randomUUID } from 'crypto';
 import { addDays, nightsBetween, todayAtProperty } from '@/lib/agent/dates';
-import { squareClient, squareLocationId } from '@/lib/payments/square';
+import { PaymentUnclearError, payOnce, paymentTag, squareClient, squareLocationId } from '@/lib/payments/square';
 import { bookingStatusUrl } from '@/lib/payments/link';
 import { methodLabel } from '@/lib/payments/methods';
 import { getServiceClient } from '@/lib/supabase';
@@ -106,11 +106,10 @@ export async function saveCardFromPayment(b: Booking, paymentId: string): Promis
   }
 }
 
-async function chargeSavedCard(b: Booking, amount: number, opts: { key: string; note: string; hold?: boolean; sourceId?: string }) {
-  const { payment } = await squareClient.payments.create({
+async function chargeSavedCard(b: Booking, amount: number, opts: { kind: 'bal' | 'dmg'; note: string; hold?: boolean; sourceId?: string }) {
+  const payment = await payOnce(paymentTag(opts.kind, b.id), {
     sourceId: opts.sourceId ?? b.square_card_id,
     ...(opts.sourceId ? {} : { customerId: b.square_customer_id }),
-    idempotencyKey: opts.key,
     locationId: squareLocationId(),
     amountMoney: { amount: cents(amount), currency: 'USD' },
     autocomplete: !opts.hold,
@@ -123,6 +122,27 @@ async function chargeSavedCard(b: Booking, amount: number, opts: { key: string; 
   return payment.id;
 }
 
+/**
+ * Run one automatic card charge from the daily job.
+ *
+ * Only a clear "no" from Square counts as failed. If the answer was lost, the
+ * booking is left as it is, and the next daily run finds the first payment
+ * instead of charging twice.
+ */
+async function autoCharge(b: Booking, amount: number, what: string, opts: { kind: 'bal' | 'dmg'; note: string; hold?: boolean }): Promise<{ paymentId: string } | 'declined' | 'unknown'> {
+  try {
+    return { paymentId: await chargeSavedCard(b, amount, opts) };
+  } catch (err) {
+    console.error(`${what} charge failed`, b.id, err);
+    if (!(err instanceof PaymentUnclearError)) return 'declined';
+    await sendTelegramText(
+      `⏳ NO CLEAR ANSWER FROM SQUARE\n${who(b)}\n${money(amount)} ${what}: Square didn't say whether it went through. ` +
+        `Check the Square dashboard, and don't ask the guest to pay yet. The site tries again tomorrow and won't charge twice.`,
+    );
+    return 'unknown';
+  }
+}
+
 // ── Balance ──────────────────────────────────────────────────────────────────
 
 /** Daily job: collect the balance once it's due. One automatic card attempt; after that the guest pays on their page. */
@@ -131,17 +151,9 @@ export async function processBalance(b: Booking): Promise<string> {
   const extra = Number(b.damage_deposit) > 0 && !isCard(b) ? Number(b.damage_deposit) : 0;
 
   if (isCard(b) && b.square_card_id && b.balance_status === 'due') {
-    try {
-      const paymentId = await chargeSavedCard(b, balance, {
-        key: `balance-${b.id}`,
-        note: `Purgatory Townhouse balance: ${who(b)}`,
-      });
-      await update(b.id, { balance_status: 'charged', balance_payment_id: paymentId, balance_paid_at: new Date().toISOString(), payment_status: 'paid_in_full' });
-      await sendTelegramText(`💳 BALANCE CHARGED\n${who(b)}\n${money(balance)} charged to the card on file. Paid in full.`);
-      await recordEvents(b.id, [paymentEvent('balance_paid', { amount: balance, method: 'credit_card', reference: paymentId })]);
-      return 'balance charged';
-    } catch (err) {
-      console.error('Balance charge failed', b.id, err);
+    const charge = await autoCharge(b, balance, 'balance', { kind: 'bal', note: `Purgatory Townhouse balance: ${who(b)}` });
+    if (charge === 'unknown') return 'balance: no clear answer, trying again tomorrow';
+    if (charge === 'declined') {
       await update(b.id, { balance_status: 'failed' });
       await recordEvents(b.id, [paymentEvent('balance_charge_failed', { amount: balance, method: 'credit_card' })]);
       await sendTelegramText(
@@ -151,6 +163,12 @@ export async function processBalance(b: Booking): Promise<string> {
       );
       return 'balance failed';
     }
+    // If saving fails, this throws, the owners are alerted, and the booking
+    // stays 'due' so tomorrow's run picks up this same payment.
+    await update(b.id, { balance_status: 'charged', balance_payment_id: charge.paymentId, balance_paid_at: new Date().toISOString(), payment_status: 'paid_in_full' });
+    await recordEvents(b.id, [paymentEvent('balance_paid', { amount: balance, method: 'credit_card', reference: charge.paymentId })]);
+    await sendTelegramText(`💳 BALANCE CHARGED\n${who(b)}\n${money(balance)} charged to the card on file. Paid in full.`);
+    return 'balance charged';
   }
 
   if (b.balance_status === 'due') {
@@ -183,19 +201,26 @@ export async function markBalanceReceived(b: Booking): Promise<string> {
   return note;
 }
 
+/** Save a payment the guest just made. If that fails, they must not be told it was declined. */
+async function savePaid(b: Booking, fields: Record<string, unknown>) {
+  await update(b.id, fields).catch((err) => {
+    throw new PaymentUnclearError(`Paid, but not saved: ${err.message}`);
+  });
+}
+
 /** Guest paid the balance by card on their booking page (after a failed charge, or by choice). */
 export async function payBalanceWithCard(b: Booking, sourceId: string): Promise<number> {
   const balance = balanceOf(b);
   const paymentId = await chargeSavedCard(b, balance, {
-    key: `balance-page-${b.id}-${randomUUID().slice(0, 8)}`,
+    kind: 'bal',
     sourceId,
     note: `Purgatory Townhouse balance: ${who(b)}`,
   });
   // A card guest now; the damage deposit follows the card flow too.
-  await update(b.id, { balance_status: 'charged', balance_payment_id: paymentId, balance_paid_at: new Date().toISOString(), payment_status: 'paid_in_full', payment_method: 'credit_card' });
+  await savePaid(b, { balance_status: 'charged', balance_payment_id: paymentId, balance_paid_at: new Date().toISOString(), payment_status: 'paid_in_full', payment_method: 'credit_card' });
+  await recordEvents(b.id, [paymentEvent('balance_paid', { amount: balance, method: 'credit_card', reference: paymentId })]);
   await saveCardFromPayment(b, paymentId);
   await sendTelegramText(`💳 BALANCE PAID BY CARD (booking page)\n${who(b)}\n${money(balance)} charged. Paid in full.`);
-  await recordEvents(b.id, [paymentEvent('balance_paid', { amount: balance, method: 'credit_card', reference: paymentId })]);
   return balance;
 }
 
@@ -204,13 +229,13 @@ export async function payDamageWithCard(b: Booking, sourceId: string): Promise<{
   const amount = Number(b.damage_deposit);
   const method = cardDamageMethod(b);
   const paymentId = await chargeSavedCard(b, amount, {
-    key: `damage-page-${b.id}-${randomUUID().slice(0, 8)}`,
+    kind: 'dmg',
     sourceId,
     hold: method === 'hold',
     note: `Purgatory Townhouse refundable damage deposit (${method}): ${who(b)}`,
   });
   const collectedAt = new Date().toISOString();
-  await update(b.id, { damage_status: method === 'hold' ? 'held' : 'charged', damage_method: method, damage_payment_id: paymentId, damage_collected_at: collectedAt });
+  await savePaid(b, { damage_status: method === 'hold' ? 'held' : 'charged', damage_method: method, damage_payment_id: paymentId, damage_collected_at: collectedAt });
   await sendTelegramText(
     `🛡️ DAMAGE DEPOSIT ${method === 'hold' ? 'HELD' : 'CHARGED'} (booking page)\n${who(b)}\n${money(amount)}. Released automatically on ${autoReleaseDate({ ...b, damage_method: method, damage_collected_at: collectedAt })} unless you claim damage.`,
   );
@@ -240,26 +265,25 @@ export async function collectCardDamage(b: Booking): Promise<string> {
     );
     return 'damage: no saved card';
   }
-  try {
-    const paymentId = await chargeSavedCard(b, amount, {
-      key: `damage-${b.id}`,
-      hold: method === 'hold',
-      note: `Purgatory Townhouse refundable damage deposit (${method}): ${who(b)}`,
-    });
-    await update(b.id, { damage_status: method === 'hold' ? 'held' : 'charged', damage_method: method, damage_payment_id: paymentId, damage_collected_at: new Date().toISOString() });
-    await sendTelegramText(
-      `🛡️ DAMAGE DEPOSIT ${method === 'hold' ? 'HELD' : 'CHARGED'}\n${who(b)}\n${money(amount)} ${method === 'hold' ? 'held on the card (not charged)' : 'charged to the card (stay is too long for a hold); refunded after checkout'}.\n` +
-        `Released automatically on ${autoReleaseDate({ ...b, damage_method: method })} unless you claim damage.`,
-    );
-    return `damage ${method}`;
-  } catch (err) {
-    console.error('Damage deposit failed', b.id, err);
+  const charge = await autoCharge(b, amount, `damage deposit ${method}`, {
+    kind: 'dmg',
+    hold: method === 'hold',
+    note: `Purgatory Townhouse refundable damage deposit (${method}): ${who(b)}`,
+  });
+  if (charge === 'unknown') return 'damage: no clear answer, trying again tomorrow';
+  if (charge === 'declined') {
     await update(b.id, { damage_status: 'failed' });
     await sendTelegramText(
       `⚠️ DAMAGE DEPOSIT CARD FAILED\n${who(b)}\nThe ${money(amount)} ${method} on the saved card was declined. The guest can add it on their booking page; email them:\n${bookingStatusUrl(b.id)}`,
     );
     return 'damage failed';
   }
+  await update(b.id, { damage_status: method === 'hold' ? 'held' : 'charged', damage_method: method, damage_payment_id: charge.paymentId, damage_collected_at: new Date().toISOString() });
+  await sendTelegramText(
+    `🛡️ DAMAGE DEPOSIT ${method === 'hold' ? 'HELD' : 'CHARGED'}\n${who(b)}\n${money(amount)} ${method === 'hold' ? 'held on the card (not charged)' : 'charged to the card (stay is too long for a hold); refunded after checkout'}.\n` +
+      `Released automatically on ${autoReleaseDate({ ...b, damage_method: method })} unless you claim damage.`,
+  );
+  return `damage ${method}`;
 }
 
 export function damageKeyboard(bookingId: string) {
@@ -279,13 +303,14 @@ export function damageKeyboard(bookingId: string) {
 export async function notifyCheckout(b: Booking): Promise<string> {
   const amount = Number(b.damage_deposit);
   const auto = autoReleaseDate(b);
-  await sendTelegramText(
+  const sent = await sendTelegramText(
     `🏁 CHECKOUT TODAY: damage deposit\n${who(b)}\n${money(amount)} ${b.damage_method === 'hold' ? 'card hold' : b.damage_method === 'charge' ? 'charged to card' : `received by ${methodLabel(b.payment_method)}`}.\n\n` +
       `After the cleaners look the place over, tap below. If you do nothing, it's released automatically on ${auto}` +
       (auto < releaseDate(b) ? ' (card holds expire after 7 days, so this stay gets a shorter window)' : '') +
       `.\nFor another amount, use the Bookings page in admin.`,
     damageKeyboard(b.id),
   );
+  if (!sent) return 'checkout notice not sent, trying again tomorrow';
   await update(b.id, { checkout_notified_at: new Date().toISOString() });
   return 'checkout notice sent';
 }

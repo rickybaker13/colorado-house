@@ -75,3 +75,16 @@ the USDC lands in `X402_PAY_TO`.
   account USDC deposit address on Base, or a self-custody wallet), and the CDP
   keys, then redeploy. The booking-request response then includes
   `usdc_x402_deposit_url` for agents.
+
+## If Square or Telegram has a problem
+
+- **Telegram is down:** the payment is saved and goes on the receipt anyway. You
+  just don't get the message. The Bookings page in admin has the current status.
+- **"⏳ NOT FINISHED" after tapping Approve:** Square didn't give a clear answer.
+  Tap Approve again in a minute. The deposit is never charged twice.
+- **"⏳ NO CLEAR ANSWER" or "⏳ PAYMENT NOT CONFIRMED":** check the Square
+  dashboard before asking the guest to pay again. The next try, by the guest or
+  the daily job, first looks in Square for the earlier payment and uses it.
+- Every booking payment in Square carries a reference: `dep-` (deposit), `bal-`
+  (balance) or `dmg-` (damage deposit), followed by the booking ID. The first
+  deposit hold from the website form has none.
