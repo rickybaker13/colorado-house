@@ -231,3 +231,16 @@ test('booking page: paying from two tabs at once charges once', async () => {
   await Promise.all([pay('balance'), pay('balance')]);
   assert.deepEqual([booking().balance_status, square.charges], ['charged', 1]);
 });
+
+test('a declined card gets a clear answer for a new request and for a deposit', async () => {
+  square.mode = 'declined';
+  const checkIn = addDays(todayAtProperty(), 60);
+  const res = await payRoute(new Request('https://site.test/api/payments', {
+    method: 'POST',
+    body: JSON.stringify({ sourceId: 'token', checkIn, checkOut: addDays(checkIn, 3), guests: 2, pets: 0 }),
+  }));
+  assert.equal(res.status, 400);
+  assert.match(((await res.json()) as { error: string }).error, /check your card/);
+  seed({ status: 'requested', payment_status: 'pending', square_payment_id: null });
+  assert.equal((await pay('deposit')).status, 400);
+});

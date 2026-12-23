@@ -16,7 +16,10 @@ export const square = {
   lookups: 0,
   /** 'lost': does the work, then the reply never arrives. 'down': does nothing. */
   mode: 'ok' as 'ok' | 'lost' | 'down' | 'declined',
+  /** The practice run sets this to use Square's real test system instead. */
+  sandbox: false,
 };
+const realFetch = globalThis.fetch;
 
 process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://db.test';
 process.env.SUPABASE_SERVICE_ROLE_KEY = 'test';
@@ -51,7 +54,12 @@ globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
     telegram.push(((await req.json()) as { text?: string }).text ?? '');
     return reply({ ok: true });
   }
-  if (url.host === 'connect.squareupsandbox.com') return fakeSquare(req, url);
+  if (url.host === 'connect.squareupsandbox.com') {
+    if (!square.sandbox) return fakeSquare(req, url);
+    const res = await realFetch(req);
+    const lost = square.mode === 'lost' && req.method === 'POST' && url.pathname.startsWith('/v2/payments');
+    return lost ? reply({ errors: [{ category: 'API_ERROR', code: 'INTERNAL_SERVER_ERROR' }] }, 500) : res;
+  }
   if (url.host !== 'db.test') throw new Error(`Unexpected request to ${url.host}`);
 
   const table = url.pathname.split('/').pop()!;
@@ -101,7 +109,9 @@ globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
 
 async function fakeSquare(req: Request, url: URL): Promise<Response> {
   const [, , kind, id, action] = url.pathname.split('/');
-  if (kind !== 'payments') return reply({ errors: [{ category: 'API_ERROR', code: 'NOT_FOUND' }] }, 404); // customers, cards
+  if (kind === 'customers') return reply({ customer: { id: 'cust' } });
+  if (kind === 'cards') return reply({ card: { id: 'card' } });
+  if (kind !== 'payments') return reply({ errors: [{ category: 'API_ERROR', code: 'NOT_FOUND' }] }, 404);
   const show = (p: { id: string; status: string }) => reply({ payment: { id: p.id, status: p.status } });
   const refuse = (code: string, status = 400) => reply({ errors: [{ category: 'PAYMENT_METHOD_ERROR', code }] }, status);
   if (req.method === 'GET' && !id) {
@@ -125,7 +135,7 @@ async function fakeSquare(req: Request, url: URL): Promise<Response> {
     if (used?.payment) p = square.payments[used.payment];
     else {
       square.byKey[b.idempotency_key] = { source: b.source_id };
-      if (square.mode === 'declined') return refuse('CARD_DECLINED', 402);
+      if (square.mode === 'declined' || b.source_id.includes('declined')) return refuse('CARD_DECLINED', 402);
       p = { id: `sq-${Object.keys(square.payments).length + 1}`, status: b.autocomplete ? 'COMPLETED' : 'APPROVED', amount: b.amount_money.amount, tag: b.reference_id };
       square.payments[p.id] = p;
       square.byKey[b.idempotency_key].payment = p.id;

@@ -88,3 +88,10 @@ the USDC lands in `X402_PAY_TO`.
 - Every booking payment in Square carries a reference: `dep-` (deposit), `bal-`
   (balance) or `dmg-` (damage deposit), followed by the booking ID. The first
   deposit hold from the website form has none.
+
+## Practice run with Square's test cards
+
+`npm run practice:square` runs the site's payment code against Square's test
+system and prints PASS or FAIL for each step. It asks for the **Sandbox** access
+token from Square's developer dashboard. No real cards or money are involved, and
+the database and Telegram are stand-ins. It doesn't cover the card form itself.
