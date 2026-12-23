@@ -20,6 +20,7 @@ import { PAYMENT_UNCLEAR_MESSAGE, PaymentUnclearError, payOnce, paymentTag, squa
 import { verifyBookingToken } from "@/lib/payments/link";
 import { getServiceClient } from "@/lib/supabase";
 import { sendTelegramText } from "@/lib/notify";
+import { DEPOSIT_BLOCKED, depositBlocked } from "@/lib/approval";
 import { payment as paymentEvent, recordEvents } from "@/lib/booking-receipt";
 import { balanceFormOpen, damageFormOpen, payBalanceWithCard, payDamageWithCard, saveCardFromPayment } from "@/lib/payments/stay";
 
@@ -109,6 +110,7 @@ async function payApprovedBooking(body: Body) {
   if (booking.status !== "requested" || booking.payment_status !== "pending") {
     return json({ error: "This booking doesn't have a card payment due." }, 409);
   }
+  if (depositBlocked(booking)) return json({ error: DEPOSIT_BLOCKED.message }, 409);
 
   const depositCents = BigInt(Math.round(Number(booking.final_total) * 50));
   let payment;

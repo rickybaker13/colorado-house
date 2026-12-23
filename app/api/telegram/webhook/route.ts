@@ -4,7 +4,8 @@ import { randomUUID } from "crypto";
 import { checkStay } from "@/lib/agent/availability";
 import { sendTelegramText, TELEGRAM_TIMEOUT_MS } from "@/lib/notify";
 import { captureHold, squareClient } from "@/lib/payments/square";
-import { approvalLabel } from "@/lib/approval";
+import { approvalLabel, approvalState, depositBlocked, vouchForTraveler } from "@/lib/approval";
+import { holdEndText, holdExpired, newHoldEnd, requireApproval } from "@/lib/holds";
 import { bookingStatusUrl } from "@/lib/payments/link";
 import { methodLabel } from "@/lib/payments/methods";
 import { markBalanceReceived, markDamageReturned, returnedKeyboard, saveCardFromPayment, settleDamage } from "@/lib/payments/stay";
@@ -61,6 +62,11 @@ async function editTelegramMessage(
 
 function paidKeyboard(bookingId: string) {
   return { inline_keyboard: [[{ text: "💰 Deposit received", callback_data: `paid:${bookingId}` }]] };
+}
+
+/** Approved by the owner, but the traveler still has to approve before any deposit. */
+function waitingKeyboard(bookingId: string) {
+  return { inline_keyboard: [[{ text: "🤝 I spoke with the guest myself", callback_data: `vouch:${bookingId}` }]] };
 }
 
 async function answerCallback(callbackQueryId: string, text: string) {
@@ -156,7 +162,7 @@ export async function POST(request: NextRequest) {
       return handlePostDecision(callback, action, bookingId);
     }
 
-    if (!bookingId || !["approve", "deny", "paid", "balpaid", "dmgret", ...Object.keys(DAMAGE_ACTIONS)].includes(action)) {
+    if (!bookingId || !["approve", "deny", "paid", "vouch", "balpaid", "dmgret", ...Object.keys(DAMAGE_ACTIONS)].includes(action)) {
       await answerCallback(callback.id, "Unknown action");
       return Response.json({ ok: true });
     }
@@ -170,12 +176,19 @@ export async function POST(request: NextRequest) {
 
     const chatId = callback.message.chat.id;
     const messageId = callback.message.message_id;
-    const nights = Math.round((Date.parse(booking.check_out) - Date.parse(booking.check_in)) / 86_400_000);
-    const summary = `👤 ${booking.guest_name} (${booking.guest_email})
-📅 ${booking.check_in} → ${booking.check_out} (${nights} nights)
-👥 ${booking.num_guests} guests${booking.num_pets ? `, ${booking.num_pets} pets` : ""}
-💵 Total $${booking.final_total}
-💳 ${methodLabel(booking.payment_method)}${approvalLabel(booking) && `\n${approvalLabel(booking)}`}`;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const summarize = (b: any) => {
+      const nights = Math.round((Date.parse(b.check_out) - Date.parse(b.check_in)) / 86_400_000);
+      return `👤 ${b.guest_name} (${b.guest_email})
+📅 ${b.check_in} → ${b.check_out} (${nights} nights)
+👥 ${b.num_guests} guests${b.num_pets ? `, ${b.num_pets} pets` : ""}
+💵 Total $${b.final_total}
+💳 ${methodLabel(b.payment_method)}${approvalLabel(b) && `\n${approvalLabel(b)}`}`;
+    };
+    const summary = summarize(booking);
+
+    // An agent's request whose 24-hour hold ran out can be brought back, if the dates are still open.
+    const lapsed = booking.status === "expired" || holdExpired(booking);
 
     // ── Balance (and off-card damage deposit) received ──
     if (action === "balpaid") {
@@ -218,13 +231,41 @@ export async function POST(request: NextRequest) {
       return Response.json({ ok: true });
     }
 
+    const deposit = Math.round(Number(booking.final_total) * 50) / 100;
+    const howToPay =
+      `Email the guest this link. It shows how to pay by ${methodLabel(booking.payment_method)}${booking.payment_method === "credit_card" ? "" : " (or by card)"}:\n${bookingStatusUrl(bookingId)}\n\n` +
+      `Card payments confirm automatically. For anything else, tap "Deposit received" once it arrives.`;
+
+    // ── The owner confirmed an agent's booking with the guest directly ──
+    if (action === "vouch") {
+      const vouched = booking.status === "requested" ? await vouchForTraveler(booking, { via: "telegram", from: callback.from }) : null;
+      if (!vouched) {
+        await answerCallback(callback.id, lapsed ? "The hold ended. Bring the request back first." : "Already handled, no change made");
+        return Response.json({ ok: true });
+      }
+      await editTelegramMessage(chatId, messageId, `✅ APPROVED, awaiting deposit of $${deposit}\n\n${summarize(vouched)}\n\n${howToPay}`, paidKeyboard(bookingId));
+      await answerCallback(callback.id, "Noted on the receipt. They can pay now.");
+      return Response.json({ ok: true });
+    }
+
     // ── Mark a non-card deposit as received ──
     if (action === "paid") {
       if (booking.status !== "requested" || booking.payment_status !== "pending") {
         await answerCallback(callback.id, `Already ${booking.status} / ${booking.payment_status}`);
         return Response.json({ ok: true });
       }
-      const deposit = Math.round(Number(booking.final_total) * 50) / 100;
+      if (depositBlocked(booking)) {
+        await answerCallback(callback.id, "The traveler hasn't approved yet");
+        await editTelegramMessage(
+          chatId,
+          messageId,
+          lapsed
+            ? `⌛ NOT CONFIRMED: the traveler didn't approve in time, and the hold on the dates has ended.\n\n${summary}\n\nIf you know this guest, bring the request back first, as long as the dates are still open.`
+            : `⚠️ NOT CONFIRMED: the traveler hasn't approved this stay yet.\n\n${summary}\n\nIf you've spoken with the guest yourself, tap the button below. Then you can mark the deposit as received.`,
+          lapsed ? { inline_keyboard: [[{ text: "↩️ Bring it back", callback_data: `approve:${bookingId}` }]] } : waitingKeyboard(bookingId)
+        );
+        return Response.json({ ok: true });
+      }
       await supabase.from("bookings").update({ status: "confirmed", payment_status: "deposit_paid", deposit_amount: deposit }).eq("id", bookingId);
       await recordEvents(bookingId, [paymentEvent("deposit_paid", { amount: deposit, method: booking.payment_method, ownerSaysSo: true })]);
       await editTelegramMessage(chatId, messageId, `✅ CONFIRMED (deposit received)\n\n${summary}\n💰 Deposit $${deposit} received. Balance $${(Number(booking.final_total) - deposit).toFixed(2)} due 30 days before check-in.`);
@@ -232,7 +273,11 @@ export async function POST(request: NextRequest) {
       return Response.json({ ok: true });
     }
 
-    if (booking.status !== "pending_approval") {
+    if (lapsed && action === "deny") {
+      await answerCallback(callback.id, "This request already expired. The dates are free.");
+      return Response.json({ ok: true });
+    }
+    if (booking.status !== "pending_approval" && !lapsed) {
       await answerCallback(callback.id, `Already ${booking.status}, no change made`);
       return Response.json({ ok: true });
     }
@@ -240,7 +285,7 @@ export async function POST(request: NextRequest) {
     if (action === "approve") {
       // Last line of defense against double booking: re-check Airbnb (read
       // fresh) and every other booking right before confirming.
-      const check = await checkStay(booking.check_in, booking.check_out, { excludeBookingId: bookingId });
+      const check = await checkStay(booking.check_in, booking.check_out, { excludeBookingId: bookingId, reviving: lapsed });
       if (check.conflicts.length || !check.airbnbChecked) {
         const why = check.conflicts.length
           ? `Conflicts with: ${check.conflicts.join("; ")}`
@@ -248,7 +293,9 @@ export async function POST(request: NextRequest) {
         await answerCallback(callback.id, check.conflicts.length ? "Not approved: dates conflict" : "Not approved: try again in a minute");
         await sendTelegramText(
           `⛔ NOT APPROVED: ${booking.guest_name}, ${booking.check_in} → ${booking.check_out}\n${why}\n` +
-            (check.conflicts.length
+            (check.conflicts.length && lapsed
+              ? "The 24-hour hold had ended, so these dates were open to others. Nothing more to do."
+              : check.conflicts.length
               ? "Tap Deny on the request to release the dates (and any card hold)."
               : "Tap Approve again in a minute.")
         );
@@ -328,13 +375,42 @@ export async function POST(request: NextRequest) {
       }
 
       // Nothing collected yet (Venmo, Zelle, crypto, or an agent request).
-      const deposit = Math.round(Number(booking.final_total) * 50) / 100;
-      await supabase.from("bookings").update({ status: "requested", payment_status: "pending" }).eq("id", bookingId);
+      // If the traveler of an agent's request hasn't approved yet, they get 24 hours from now.
+      const { data: approved, error: approveErr } = await supabase
+        .from("bookings")
+        .update({
+          status: "requested",
+          payment_status: "pending",
+          ...(requireApproval() && approvalState(booking) === "waiting" ? { hold_expires_at: newHoldEnd() } : {}),
+        })
+        .eq("id", bookingId)
+        .eq("status", booking.status) // a second tap changes nothing
+        .select("*");
+      if (approveErr) {
+        console.error("Could not save the approval:", approveErr);
+        await answerCallback(callback.id, "Couldn't save that. Tap Approve again in a minute.");
+        return Response.json({ ok: true });
+      }
+      if (!approved?.length) {
+        await answerCallback(callback.id, "Already handled, no change made");
+        return Response.json({ ok: true });
+      }
       await recordEvents(bookingId, [decision("approved", { via: "telegram", from: callback.from })]);
+      if (depositBlocked(approved[0])) {
+        await editTelegramMessage(
+          chatId,
+          messageId,
+          `✅ YOU APPROVED, now waiting for the traveler\n\n${summarize(approved[0])}\n\nEmail the guest this link. They approve the stay there with their device unlock, then pay the deposit of $${deposit}:\n${statusUrl}\n\n` +
+            `If they haven't approved by ${holdEndText(approved[0].hold_expires_at)}, the dates open up again.`,
+          waitingKeyboard(bookingId)
+        );
+        await answerCallback(callback.id, "Approved. Waiting for the traveler.");
+        return Response.json({ ok: true });
+      }
       await editTelegramMessage(
         chatId,
         messageId,
-        `✅ APPROVED, awaiting deposit of $${deposit}\n\n${summary}\n\nEmail the guest this link. It shows how to pay by ${methodLabel(booking.payment_method)}${booking.payment_method === "credit_card" ? "" : " (or by card)"}:\n${statusUrl}\n\nCard payments confirm automatically. For anything else, tap "Deposit received" once it arrives.`,
+        `✅ APPROVED, awaiting deposit of $${deposit}\n\n${summarize(approved[0])}\n\n${howToPay}`,
         paidKeyboard(bookingId)
       );
       await answerCallback(callback.id, "Approved. Send the guest their link.");

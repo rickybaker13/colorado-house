@@ -52,16 +52,20 @@ test('an agent booking, from request to deposit', async () => {
   assert.match(await agentRequest(), /pending_owner_approval/);
   assert.equal(db.bookings[0].source, 'agent');
   await tap('approve');
+  await tap('paid'); // refused: nobody has confirmed the traveler
+  assert.equal(db.bookings[0].status, 'requested');
+  await tap('vouch');
   await tap('paid');
   assert.equal(db.bookings[0].status, 'confirmed');
-  assert.deepEqual(types(), ['offer', 'request', 'decision', 'payment']);
+  assert.deepEqual(types(), ['offer', 'request', 'decision', 'traveler_approval', 'payment']);
   valid();
 
-  const [offer, request, decided, paid] = entries();
+  const [offer, request, decided, vouched, paid] = entries();
   assert.equal((offer.body.price as Record<string, unknown>).total, 2150);
   assert.equal(request.proof, 'claimed'); // nobody has checked the agent
   assert.equal(request.actor, 'traveler_agent');
-  assert.deepEqual([decided.body.result, decided.body.decided_by, decided.body.via], ['approved', 'Matt', 'telegram']);
+  assert.deepEqual([decided.body.result, decided.body.decided_by, decided.body.via], ['approved', 'Matt and Steph', 'telegram']);
+  assert.deepEqual([vouched.actor, vouched.proof, vouched.body.event], ['house_owner', 'claimed', 'owner_confirmed_with_guest']);
   assert.equal(paid.proof, 'claimed'); // the site can't see Venmo
   assert.equal(paid.body.amount, 1075);
 });

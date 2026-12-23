@@ -2,8 +2,33 @@
 
 When an AI agent sends a booking request, the traveler is asked to approve it
 themselves on the private booking page, with their own device unlock (a passkey:
-face, fingerprint or passcode). It is asked for but **not required yet**: the
-owners can approve and take payment as before.
+face, fingerprint or passcode). It is required before any deposit. Bookings made
+on the website are not affected.
+
+## The rules
+
+- **24-hour hold.** An agent's request holds the dates for 24 hours. If the
+  traveler hasn't approved by then, the dates are free. If the owners approve
+  first, the 24 hours start again from that moment. Once the traveler approves,
+  there is no time limit.
+- **Three at a time.** At most three unconfirmed agent requests can hold dates.
+- **No deposit first.** Card, Lightning, L402 and USDC payments are refused, and
+  "Deposit received" is blocked, until the traveler approves.
+- **The owner's word.** After approving, an owner can tap "I spoke with the guest
+  myself" (or confirm on the admin screen). That allows the deposit, and the
+  receipt says it was the owner's word, not the traveler's approval.
+- **Ended requests** can be brought back for another 24 hours if the dates are
+  still open.
+
+The site works out whether a hold has ended each time it reads the calendar, so
+the dates open up on time. The daily job only marks ended requests as expired and
+tells the owners. Airbnb re-reads the site's calendar on its own schedule, so an
+ended hold can stay blocked there, and be copied back to the site's calendar, for
+a few hours.
+
+**To switch this off,** set `REQUIRE_TRAVELER_APPROVAL` to `off` in Vercel and
+redeploy. Travelers are still asked to approve, but there is no time limit and
+deposits aren't blocked.
 
 ## What it shows, and what it doesn't
 
@@ -29,7 +54,9 @@ approvals; the receipt keeps a hash of the terms each traveler saw.
 
 ## Where things live
 
-- `lib/approval.ts`: the rules and checks
+- `lib/approval.ts`: the approval and its checks
+- `lib/holds.ts`: which bookings hold their dates
+- `lib/admin-status.ts`: the same rules for the admin screen
 - `app/api/approval/route.ts`: the endpoint
 - `app/booking/status/[id]/ApproveOnPhone.tsx`: the buttons and QR code
 - `traveler_passkeys`: public halves of passkeys, no names. Faces and
@@ -41,5 +68,5 @@ travelers have to set up again.
 
 ## Setup
 
-Run `supabase/migrations/20261223_traveler_approval.sql` before deploying. No
-new settings.
+Run `supabase/migrations/20261223_traveler_approval.sql` and
+`supabase/migrations/20261224_agent_holds.sql` before deploying.

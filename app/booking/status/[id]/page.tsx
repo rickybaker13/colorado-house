@@ -6,7 +6,8 @@ import { getServiceClient } from '@/lib/supabase';
 import { verifyBookingToken } from '@/lib/payments/link';
 import { cardEnabled, isEnabled, methodDetails, methodLabel, normalizeMethod } from '@/lib/payments/methods';
 import { addDays, todayAtProperty } from '@/lib/agent/dates';
-import { approvalState, approvalTerms, canApprove } from '@/lib/approval';
+import { approvalState, approvalTerms, canApprove, depositBlocked } from '@/lib/approval';
+import { holdEnd, holdEndText, holdExpired } from '@/lib/holds';
 import ApproveOnPhone from './ApproveOnPhone';
 import PayByCard from './PayByCard';
 import PayByLightning from './PayByLightning';
@@ -26,6 +27,7 @@ const STATUS: Record<string, { title: string; body: string; tone: string }> = {
   confirmed: { title: 'Confirmed', body: 'Your booking is confirmed. See you in the mountains!', tone: 'text-green-400' },
   denied: { title: 'Not available', body: "Sorry, the owners couldn't accept this request. Nothing was charged; any card hold has been released.", tone: 'text-red-300' },
   cancelled: { title: 'Cancelled', body: 'This booking was cancelled.', tone: 'text-red-300' },
+  expired: { title: 'This request has ended', body: "It wasn't approved within 24 hours, so the dates opened up again. Nothing was charged. If you still want this stay, ask your agent to send a new request, or book at skipurgatoryhouse.com.", tone: 'text-stone-light' },
 };
 
 export default async function BookingStatusPage({
@@ -47,8 +49,16 @@ export default async function BookingStatusPage({
   const balance = Math.round((total - deposit) * 100) / 100;
   const balanceDue = addDays(b.check_in, -30);
   const method = normalizeMethod(b.payment_method);
-  const st = STATUS[b.status] ?? { title: b.status, body: '', tone: 'text-snow' };
-  const awaitingDeposit = b.status === 'requested' && b.payment_status === 'pending';
+  // An agent's request: the traveler has to approve before any deposit, and has a time limit.
+  const needsTraveler = depositBlocked(b);
+  const heldUntil = holdEnd(b);
+  const status = holdExpired(b) ? 'expired' : b.status;
+  const st = needsTraveler && status === 'pending_approval' && heldUntil
+    ? { title: 'Your approval is needed', body: `These dates are held until ${holdEndText(heldUntil)}. Approve the stay below before then. The owners are reviewing the request too.`, tone: 'text-amber-300' }
+    : needsTraveler && status === 'requested'
+      ? { title: 'The owners said yes', body: `Now it's your turn. Approve the stay below${heldUntil ? ` by ${holdEndText(heldUntil)}` : ''}, and then you can pay the deposit.`, tone: 'text-amber-300' }
+      : STATUS[status] ?? { title: b.status, body: '', tone: 'text-snow' };
+  const awaitingDeposit = b.status === 'requested' && b.payment_status === 'pending' && !needsTraveler;
   const details = awaitingDeposit && method && method !== 'credit_card' && isEnabled(method) ? methodDetails(method) : [];
   const price = method === 'bitcoin' && awaitingDeposit ? await btcUsd() : null;
   const showLightning = awaitingDeposit && method === 'bitcoin' && lightningEnabled();

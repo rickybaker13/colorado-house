@@ -8,6 +8,7 @@
 // Works for a booking the owner has approved that is still awaiting its deposit.
 // The deposit is recorded only after the facilitator reports a successful settlement.
 import { getServiceClient } from '@/lib/supabase';
+import { DEPOSIT_BLOCKED, depositBlocked } from '@/lib/approval';
 import { verifyBookingToken } from '@/lib/payments/link';
 import { confirmDeposit } from '@/lib/payments/settle';
 import { sendTelegramText } from '@/lib/notify';
@@ -28,7 +29,7 @@ async function handle(request: Request, { params }: { params: Promise<{ id: stri
   const supabase = getServiceClient();
   const { data: b } = await supabase
     .from('bookings')
-    .select('id, status, payment_status, final_total, check_in, check_out')
+    .select('*')
     .eq('id', id)
     .single();
   if (!b) return json({ error: 'Booking not found.' }, 404);
@@ -39,6 +40,7 @@ async function handle(request: Request, { params }: { params: Promise<{ id: stri
   if (b.status !== 'requested' || b.payment_status !== 'pending') {
     return json({ status: b.status, message: 'This booking is not awaiting a deposit.' }, 409);
   }
+  if (depositBlocked(b)) return json(DEPOSIT_BLOCKED, 409);
 
   const usd = Math.round(Number(b.final_total) * 50) / 100;
   const net = x402NetworkInfo();
@@ -81,8 +83,8 @@ async function handle(request: Request, { params }: { params: Promise<{ id: stri
   if (result.type !== 'payment-verified') return json({ error: 'Payment required.' }, 402);
 
   // Re-check right before moving money, in case it was paid another way meanwhile.
-  const { data: fresh } = await supabase.from('bookings').select('status, payment_status').eq('id', id).single();
-  if (!fresh || fresh.status !== 'requested' || fresh.payment_status !== 'pending') {
+  const { data: fresh } = await supabase.from('bookings').select('*').eq('id', id).single();
+  if (!fresh || fresh.status !== 'requested' || fresh.payment_status !== 'pending' || depositBlocked(fresh)) {
     await result.cancellationDispatcher.cancel({ reason: 'handler_failed', responseStatus: 409 }).catch(() => {});
     return json({ error: 'This booking is no longer awaiting a deposit. No payment was taken.' }, 409);
   }

@@ -11,6 +11,7 @@
 // 50% deposit. The credential is an HMAC-signed token committing to the
 // invoice's payment hash, used as an opaque L402 macaroon.
 import { getServiceClient } from '@/lib/supabase';
+import { DEPOSIT_BLOCKED, depositBlocked } from '@/lib/approval';
 import { verifyBookingToken } from '@/lib/payments/link';
 import { createDepositInvoice, invoicePaid, lightningEnabled, preimageMatches, readTicket } from '@/lib/payments/lightning';
 import { confirmDeposit } from '@/lib/payments/settle';
@@ -27,7 +28,7 @@ async function handle(request: Request, { params }: { params: Promise<{ id: stri
   if (!verifyBookingToken(id, url.searchParams.get('t'))) return json({ error: 'Invalid booking link.' }, 403);
 
   const supabase = getServiceClient();
-  const { data: b } = await supabase.from('bookings').select('id, status, payment_status, final_total, check_in, check_out').eq('id', id).single();
+  const { data: b } = await supabase.from('bookings').select('*').eq('id', id).single();
   if (!b) return json({ error: 'Booking not found.' }, 404);
 
   // ── Step 2: the client paid and presents credential:preimage ──
@@ -64,6 +65,7 @@ async function handle(request: Request, { params }: { params: Promise<{ id: stri
   if (b.status !== 'requested' || b.payment_status !== 'pending') {
     return json({ status: b.status, message: 'This booking is not awaiting a deposit.' }, 409);
   }
+  if (depositBlocked(b)) return json(DEPOSIT_BLOCKED, 409);
 
   const usd = Math.round(Number(b.final_total) * 50) / 100;
   let inv;

@@ -3,6 +3,8 @@
 // (airbnb.com/rooms/1205985906587842742), checked Nov 25, 2026: house rules,
 // cancellation policy, amenities, and room layout. Keep the two in sync.
 
+/** The name guests know the owners by. */
+export const HOST_NAME = 'Matt and Steph';
 export const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL || 'https://skipurgatoryhouse.com').replace(/\/$/, '');
 
 export const PROPERTY = {

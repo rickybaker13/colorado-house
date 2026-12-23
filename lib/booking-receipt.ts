@@ -5,7 +5,7 @@
 // Without RECEIPT_SIGNING_KEY, receipts are off.
 import { appendEntry, loadSigner, publicJwkFromX, sealDetails, type Entry, type NewEntry, type PublicJwk, type SealedDetails, type Signer } from '@/lib/receipt';
 import { addDays, nightsBetween } from '@/lib/agent/dates';
-import { PROPERTY } from '@/lib/agent/property';
+import { HOST_NAME, PROPERTY } from '@/lib/agent/property';
 import type { Quote } from '@/lib/agent/pricing';
 import { getServiceClient } from '@/lib/supabase';
 import { sendTelegramText } from '@/lib/notify';
@@ -210,16 +210,16 @@ export function payment(event: PaymentEvent, d: { amount: number; method: string
   };
 }
 
-type Via = { via: 'telegram'; from?: { id?: number | string; first_name?: string } } | { via: 'admin' };
+type Via = { via: 'telegram'; from?: { id?: number | string } } | { via: 'admin' };
 
-/** The owner's yes or no. */
+/** The owner's yes or no. Guests can see receipts, so this uses the name guests know. Which owner tapped stays in the private part. */
 export function decision(result: 'approved' | 'denied', by: Via): BookingEvent {
   const from = by.via === 'telegram' ? by.from : undefined;
   return {
     type: 'decision',
     actor: 'house_owner',
     proof: 'signed',
-    body: { result, decided_by: from?.first_name ? tidy(from.first_name) : 'owner', via: by.via },
+    body: { result, decided_by: HOST_NAME, via: by.via },
     ...(from?.id != null ? { private: { telegram_user_id: String(from.id) } } : {}),
   };
 }
@@ -244,6 +244,32 @@ export function travelerApproval(d: { device: 'new' | 'seen'; termsHash: string;
       note: 'A device unlock approved these terms. It does not prove who the person is.',
     },
     private: { ...sealed },
+  };
+}
+
+/** The owner says they confirmed with the guest themselves. It's their word, so it's only a claim. */
+export function ownerVouched(by: Via): BookingEvent {
+  const from = by.via === 'telegram' ? by.from : undefined;
+  return {
+    type: 'traveler_approval',
+    actor: 'house_owner',
+    proof: 'claimed',
+    body: {
+      event: 'owner_confirmed_with_guest',
+      confirmed_by: HOST_NAME,
+      via: by.via,
+      note: 'The owner says they confirmed this booking with the guest directly. The guest did not approve it on a device.',
+    },
+    ...(from?.id != null ? { private: { telegram_user_id: String(from.id) } } : {}),
+  };
+}
+
+export function holdExpiry(endedAt: string): BookingEvent {
+  return {
+    type: 'change',
+    actor: 'house_system',
+    proof: 'signed',
+    body: { event: 'request_expired', hold_ended_at: new Date(endedAt).toISOString(), note: 'The traveler did not approve in time, so the dates were released.' },
   };
 }
 
