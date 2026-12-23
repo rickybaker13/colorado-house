@@ -5,6 +5,7 @@ import { releaseDamageOnCancel, settleDamage } from '@/lib/payments/stay'
 import { cancelWithRefund, previewRefund } from '@/lib/payments/cancel'
 import { sendTelegramText } from '@/lib/notify'
 import { cancellation, decision, eraseReceiptDetails, recordEvents, statusChange } from '@/lib/booking-receipt'
+import { forgetApproval } from '@/lib/approval'
 import { todayAtProperty } from '@/lib/agent/dates'
 
 async function verifyAdmin() {
@@ -150,6 +151,8 @@ export async function DELETE(request: NextRequest) {
     }
 
     const supabase = getServiceClient()
+    const { data: booking } = await supabase.from('bookings').select('*').eq('id', id).single()
+    if (booking) await forgetApproval(booking)
     const { error } = await supabase
       .from('bookings')
       .delete()

@@ -3,6 +3,7 @@ import * as z from 'zod/v4';
 import { getServiceClient } from '@/lib/supabase';
 import { sendTelegramNotification } from '@/lib/notify';
 import { getBlockedNights, HOLDING_STATUSES } from './availability';
+import { approvalLabel } from '@/lib/approval';
 import { recordRequest } from '@/lib/booking-receipt';
 import { addDays, stayNights, todayAtProperty, validateStay } from './dates';
 import { logAgentCall } from './log';
@@ -60,7 +61,7 @@ export function createRentalServer(request?: Request): McpServer {
       instructions:
         'Direct booking for Purgatory Townhouse, a 4-bedroom, 10-guest townhouse across the highway from the Purgatory Resort entrance near Durango, Colorado, on the free on-demand ski shuttle line. ' +
         'Typical flow: townhouse_check_availability or townhouse_get_calendar, then townhouse_get_quote, then townhouse_request_booking once the traveler approves. ' +
-        'Requests are reviewed by the owner before confirmation. Booking direct is 15% below Airbnb nightly prices.',
+        'The traveler then approves the stay on their own phone from the booking_page link. Requests are reviewed by the owner before confirmation. Booking direct is 15% below Airbnb nightly prices.',
     },
   );
 
@@ -225,7 +226,8 @@ export function createRentalServer(request?: Request): McpServer {
       title: 'Request a booking',
       description:
         'Submit a booking request for the traveler. Only call this after the traveler has seen the quote and approved sending the request. ' +
-        'The owner reviews every request (usually within a day); the dates are held while it is pending. Nothing is charged by this call. ' +
+        'Then give the traveler the booking_page link this call returns and ask them to approve the stay there with their own phone unlock. Do not approve it for them, or set up a passkey yourself: the approval has to come from the person. ' +
+        'The owner reviews every request (usually within a day) and sees whether the traveler has approved; the dates are held while it is pending. Nothing is charged by this call. ' +
         'Once approved, the traveler pays the 50% deposit from the private booking page this call returns (card, or the chosen method). ' +
         'Payment methods available: see payment_methods in townhouse_get_quote.',
       inputSchema: z.strictObject({
@@ -320,9 +322,10 @@ export function createRentalServer(request?: Request): McpServer {
       if (error || !booking) throw new Error(`Booking insert failed: ${error?.message}`);
 
       try {
-        await sendTelegramNotification({
+        const messageId = await sendTelegramNotification({
           id: booking.id,
           source_label: `AI agent (${a.agent_name})`,
+          approval_label: approvalLabel({ source: 'agent' }),
           guest_name: a.guest_name,
           guest_email: a.guest_email,
           guest_phone: a.guest_phone || null,
@@ -339,6 +342,11 @@ export function createRentalServer(request?: Request): McpServer {
           payment_method: a.payment_method,
           deposit_amount: 0,
         });
+        // Kept apart from the booking insert, so a problem here can't lose a booking.
+        if (messageId) {
+          const { error: idError } = await supabase.from('bookings').update({ telegram_message_id: messageId }).eq('id', booking.id);
+          if (idError) console.error('Telegram message ID not saved:', idError.message);
+        }
       } catch (err) {
         console.error('Telegram notification error:', err);
       }
@@ -368,6 +376,11 @@ export function createRentalServer(request?: Request): McpServer {
         refundable_damage_deposit: cfg.damageDeposit,
         payment_method: a.payment_method,
         booking_page: bookingStatusUrl(booking.id),
+        traveler_approval: {
+          status: 'waiting',
+          what_to_do:
+            'Give the traveler the booking_page link now. They check the price and terms there and approve with their own phone unlock (face, fingerprint or passcode). It takes about a minute. Only the traveler can do this; do not do it for them.',
+        },
         ...(lightningEnabled()
           ? {
               lightning_l402_deposit_url: `${SITE_URL}/api/l402/deposit/${booking.id}?t=${bookingToken(booking.id)}`,

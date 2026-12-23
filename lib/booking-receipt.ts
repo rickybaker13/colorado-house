@@ -224,6 +224,29 @@ export function decision(result: 'approved' | 'denied', by: Via): BookingEvent {
   };
 }
 
+/**
+ * The traveler approved the exact terms with a device unlock. The phone's
+ * signature is kept beside the entry, with its hash inside, because a passkey
+ * could otherwise link one person's bookings together forever.
+ */
+export function travelerApproval(d: { device: 'new' | 'seen'; termsHash: string; nonce: string; signed: Record<string, string> }): BookingEvent {
+  const { sealed, hash } = sealDetails(d.signed);
+  return {
+    type: 'traveler_approval',
+    actor: 'traveler',
+    proof: 'confirmed',
+    body: {
+      event: 'approved_with_device_unlock',
+      device: d.device,
+      terms_hash: d.termsHash,
+      nonce: d.nonce,
+      signature_details_hash: hash,
+      note: 'A device unlock approved these terms. It does not prove who the person is.',
+    },
+    private: { ...sealed },
+  };
+}
+
 export function cancellation(d: { rule?: string; check_in: string; today: string }): BookingEvent {
   return {
     type: 'cancellation',
