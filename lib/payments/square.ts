@@ -65,7 +65,8 @@ export const PAYMENT_UNCLEAR_MESSAGE =
 export const paymentTag = (kind: 'dep' | 'bal' | 'dmg', bookingId: string) => `${kind}-${bookingId}`;
 
 async function findPayment(tag: string, amount: bigint): Promise<Square.Payment | undefined> {
-  for await (const p of await squareClient.payments.list({ locationId: squareLocationId(), total: amount, sortOrder: 'DESC' })) {
+  // sortField must be set: Square's library sends it blank otherwise, and Square refuses that.
+  for await (const p of await squareClient.payments.list({ locationId: squareLocationId(), total: amount, sortField: 'CREATED_AT', sortOrder: 'DESC' })) {
     const live = p.status === 'COMPLETED' || p.status === 'APPROVED';
     const refunded = (p.refundedMoney?.amount ?? BigInt(0)) >= amount;
     if (p.referenceId === tag && live && !refunded) return p;

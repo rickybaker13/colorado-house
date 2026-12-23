@@ -155,7 +155,7 @@ export async function practice(report: (name: string, error?: unknown) => void, 
     assert.equal(once.length, 8, 'not every payment above was made, so the count is incomplete');
     for (const { tag, cents } of once) {
       let n = 0;
-      for await (const p of await squareClient.payments.list({ locationId: squareLocationId(), total: BigInt(cents), sortOrder: 'DESC', beginTime: new Date(Date.now() - 3600_000).toISOString() })) {
+      for await (const p of await squareClient.payments.list({ locationId: squareLocationId(), total: BigInt(cents), sortField: 'CREATED_AT', sortOrder: 'DESC', beginTime: new Date(Date.now() - 3600_000).toISOString() })) {
         if (p.referenceId === tag && (p.status === 'COMPLETED' || p.status === 'APPROVED')) n++;
       }
       assert.equal(n, 1, `${tag} is in Square ${n} times`);

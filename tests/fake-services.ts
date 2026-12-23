@@ -115,6 +115,8 @@ async function fakeSquare(req: Request, url: URL): Promise<Response> {
   const show = (p: { id: string; status: string }) => reply({ payment: { id: p.id, status: p.status } });
   const refuse = (code: string, status = 400) => reply({ errors: [{ category: 'PAYMENT_METHOD_ERROR', code }] }, status);
   if (req.method === 'GET' && !id) {
+    // Square refuses blank settings, and its library sends sort_field blank unless it's set.
+    if ([...url.searchParams.values()].includes('')) return refuse('INVALID_ENUM_VALUE');
     if (square.mode !== 'ok' && square.mode !== 'declined' && square.lookups-- <= 0) return refuse('INTERNAL_SERVER_ERROR', 500);
     const total = Number(url.searchParams.get('total'));
     const payments = Object.values(square.payments).filter((p) => p.amount === total);
