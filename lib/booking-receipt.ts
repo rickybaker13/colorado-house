@@ -212,7 +212,7 @@ export function payment(event: PaymentEvent, d: { amount: number; method: string
 
 type Via = { via: 'telegram'; from?: { id?: number | string } } | { via: 'admin' };
 
-/** The owner's yes or no. Guests can see receipts, so this names the house. Which owner tapped stays in the private part. */
+/** The owner's yes or no. Guests can see receipts, so this uses the name guests know. Which owner tapped stays in the private part. */
 export function decision(result: 'approved' | 'denied', by: Via): BookingEvent {
   const from = by.via === 'telegram' ? by.from : undefined;
   return {

@@ -61,7 +61,7 @@ test('an agent booking, from request to deposit', async () => {
   assert.equal((offer.body.price as Record<string, unknown>).total, 2150);
   assert.equal(request.proof, 'claimed'); // nobody has checked the agent
   assert.equal(request.actor, 'traveler_agent');
-  assert.deepEqual([decided.body.result, decided.body.decided_by, decided.body.via], ['approved', 'Casa de Oso', 'telegram']);
+  assert.deepEqual([decided.body.result, decided.body.decided_by, decided.body.via], ['approved', 'Matt and Steph', 'telegram']);
   assert.equal(paid.proof, 'claimed'); // the site can't see Venmo
   assert.equal(paid.body.amount, 1075);
 });
