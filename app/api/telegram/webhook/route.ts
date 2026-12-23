@@ -4,6 +4,7 @@ import { randomUUID } from "crypto";
 import { checkStay } from "@/lib/agent/availability";
 import { sendTelegramText, TELEGRAM_TIMEOUT_MS } from "@/lib/notify";
 import { captureHold, squareClient } from "@/lib/payments/square";
+import { approvalLabel } from "@/lib/approval";
 import { bookingStatusUrl } from "@/lib/payments/link";
 import { methodLabel } from "@/lib/payments/methods";
 import { markBalanceReceived, markDamageReturned, returnedKeyboard, saveCardFromPayment, settleDamage } from "@/lib/payments/stay";
@@ -174,7 +175,7 @@ export async function POST(request: NextRequest) {
 📅 ${booking.check_in} → ${booking.check_out} (${nights} nights)
 👥 ${booking.num_guests} guests${booking.num_pets ? `, ${booking.num_pets} pets` : ""}
 💵 Total $${booking.final_total}
-💳 ${methodLabel(booking.payment_method)}`;
+💳 ${methodLabel(booking.payment_method)}${approvalLabel(booking) && `\n${approvalLabel(booking)}`}`;
 
     // ── Balance (and off-card damage deposit) received ──
     if (action === "balpaid") {

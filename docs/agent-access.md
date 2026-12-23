@@ -15,6 +15,9 @@ AI agents can find, price, and request the townhouse through an MCP server at
 | `townhouse_get_photos` | Photo URLs with captions; `area` photos are marked as not the property |
 | `townhouse_request_booking` | Creates a `pending_approval` booking and sends the usual Telegram approve/deny message, tagged "AI agent" |
 
+The traveler is then asked to approve the stay on their own phone; see
+`docs/traveler-approval.md`.
+
 Agent requests go through the same approval flow as website requests. Nothing is
 charged; after approving, email the guest to collect the 50% deposit.
 

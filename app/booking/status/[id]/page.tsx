@@ -6,6 +6,8 @@ import { getServiceClient } from '@/lib/supabase';
 import { verifyBookingToken } from '@/lib/payments/link';
 import { cardEnabled, isEnabled, methodDetails, methodLabel, normalizeMethod } from '@/lib/payments/methods';
 import { addDays, todayAtProperty } from '@/lib/agent/dates';
+import { approvalState, approvalTerms, canApprove } from '@/lib/approval';
+import ApproveOnPhone from './ApproveOnPhone';
 import PayByCard from './PayByCard';
 import PayByLightning from './PayByLightning';
 import { btcUsd, lightningEnabled } from '@/lib/payments/lightning';
@@ -52,6 +54,11 @@ export default async function BookingStatusPage({
   const showLightning = awaitingDeposit && method === 'bitcoin' && lightningEnabled();
   const reference = `Purgatory ${id.slice(0, 8)}`;
 
+  // An AI agent sent this request: ask the traveler to approve it themselves.
+  const approval = approvalState(b);
+  const askApproval = canApprove(b) && 'traveler_approved_at' in b; // the column arrives with the migration
+  const { terms, termsHash } = approvalTerms(b);
+
   // Balance and damage deposit (after the booking deposit).
   const today = todayAtProperty();
   const balancePaid = ['charged', 'paid'].includes(b.balance_status);
@@ -88,6 +95,46 @@ export default async function BookingStatusPage({
           <h1 className={`font-display text-display-md mt-2 ${st.tone}`}>{st.title}</h1>
           <p className="text-white/60 mt-3">{st.body}</p>
         </div>
+
+        {askApproval && (
+          <section className="bg-charcoal-light rounded-2xl p-6 border border-amber-400/40 space-y-4 text-sm">
+            <h2 className="font-display text-xl text-snow">Is this the stay you want?</h2>
+            <p className="text-white/70">
+              An AI agent sent this request for you. Check it, then approve it yourself so the owners know it&apos;s really what you asked for.
+            </p>
+            <div className="space-y-2">
+              <Row k="Dates" v={`${longDate(terms.deal.check_in)} to ${longDate(terms.deal.check_out)}`} />
+              <Row k="Guests" v={`${terms.deal.guests}${terms.deal.pets ? `, ${terms.deal.pets} pet${terms.deal.pets > 1 ? 's' : ''}` : ''}`} />
+              <Row k="Total" v={usd(terms.deal.total)} strong />
+              <Row k="Deposit, after the owners approve" v={usd(terms.deal.deposit)} />
+              <Row k={`Balance, due by ${longDate(terms.deal.balance_due_date)}`} v={usd(terms.deal.balance)} />
+              {terms.deal.refundable_damage_deposit > 0 && <Row k="Refundable damage deposit" v={usd(terms.deal.refundable_damage_deposit)} />}
+            </div>
+            <div className="space-y-1">
+              <h3 className="text-snow font-semibold">Cancellation</h3>
+              <p className="text-white/60">{terms.cancellation_policy}</p>
+            </div>
+            <details className="text-white/60">
+              <summary className="cursor-pointer text-snow font-semibold">House rules, pets and damage deposit</summary>
+              <div className="space-y-3 pt-3">
+                <p>Check-in: {terms.check_in}. Check-out: {terms.check_out}.</p>
+                <ul className="list-disc pl-5 space-y-1">
+                  {terms.house_rules.map((r) => <li key={r}>{r}</li>)}
+                </ul>
+                <p>Pets: {terms.pets}</p>
+                <p>{terms.damage_deposit}</p>
+              </div>
+            </details>
+            <div className="border-t border-white/10 pt-4">
+              <ApproveOnPhone bookingId={id} token={t!} termsHash={termsHash} />
+            </div>
+            <p className="text-xs text-white/40">Not what you asked for? Don&apos;t approve it. Ask your agent to fix it, or contact the owners through skipurgatoryhouse.com.</p>
+          </section>
+        )}
+
+        {approval === 'approved' && (
+          <p className="text-sm text-green-400">✓ You approved this stay with your device unlock.</p>
+        )}
 
         <section className="bg-charcoal-light rounded-2xl p-6 border border-white/5 space-y-3 text-sm">
           <Row k="Guest" v={b.guest_name} />

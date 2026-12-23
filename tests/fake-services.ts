@@ -4,6 +4,8 @@ type Row = Record<string, unknown>;
 
 export const db: Record<string, Row[]> = {};
 export const telegram: string[] = [];
+/** Messages the site rewrote, by message ID. */
+export const telegramEdits: { id: number; text: string; buttons: boolean }[] = [];
 export const failing = { receipts: false, sourceColumn: false, telegram: false, bookingSaves: 0 };
 
 /** Card payments as Square sees them. `charges` counts money actually taken. */
@@ -34,10 +36,10 @@ process.env.SQUARE_LOCATION_ID = 'test';
 export function reset() {
   for (const k of Object.keys(db)) delete db[k];
   Object.assign(db, {
-    bookings: [], receipt_entries: [], blocked_dates: [], agent_requests: [], pricing: [],
+    bookings: [], receipt_entries: [], traveler_passkeys: [], approval_challenges: [], blocked_dates: [], agent_requests: [], pricing: [],
     site_config: [{ key: 'default_nightly_rate', value: '600' }, { key: 'cleaning_fee', value: '350' }],
   });
-  telegram.length = 0;
+  telegram.length = telegramEdits.length = 0;
   failing.receipts = false;
   Object.assign(failing, { sourceColumn: false, telegram: false, bookingSaves: 0 });
   Object.assign(square, { payments: {}, byKey: {}, charges: 0, lookups: 0, mode: 'ok' });
@@ -51,8 +53,10 @@ globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
   if (url.host === 'airbnb.test') return new Response('BEGIN:VCALENDAR\nEND:VCALENDAR');
   if (url.host === 'api.telegram.org') {
     if (failing.telegram) throw new TypeError('fetch failed');
-    telegram.push(((await req.json()) as { text?: string }).text ?? '');
-    return reply({ ok: true });
+    const m = (await req.json()) as { text?: string; message_id?: number; reply_markup?: unknown };
+    if (url.pathname.endsWith('/editMessageText')) telegramEdits.push({ id: m.message_id!, text: m.text ?? '', buttons: Boolean(m.reply_markup) });
+    telegram.push(m.text ?? '');
+    return reply({ ok: true, result: { message_id: 1000 + telegram.length } });
   }
   if (url.host === 'connect.squareupsandbox.com') {
     if (!square.sandbox) return fakeSquare(req, url);
@@ -70,6 +74,7 @@ globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
       if (['select', 'order', 'limit', 'columns'].includes(k)) return true;
       const cell = String(r[k] ?? '');
       if (v === 'not.is.null') return r[k] != null;
+      if (v === 'is.null') return r[k] == null;
       if (v.startsWith('eq.')) return cell === v.slice(3);
       if (v.startsWith('neq.')) return cell !== v.slice(4);
       if (v.startsWith('ilike.')) return cell.toLowerCase() === v.slice(6).replace(/\\/g, '').toLowerCase();
@@ -83,6 +88,10 @@ globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
   const single = req.headers.get('accept')?.includes('vnd.pgrst.object');
   const send = (found: Row[], status = 200) => reply(single ? found[0] ?? { message: 'none' } : found, single && !found.length ? 406 : status);
 
+  if (req.method === 'DELETE') {
+    db[table] = rows.filter((r) => !match(r));
+    return send([]);
+  }
   if (req.method === 'GET') return send(structuredClone(rows.filter(match)));
   const body = (await req.json()) as Row | Row[];
   if (req.method === 'POST') {
