@@ -43,8 +43,9 @@ export async function POST(request: Request) {
     const body = (await request.json()) as Body;
     if (!body.sourceId) return json({ error: "Payment token is missing. Please try again." }, 400);
     if (!cardEnabled()) return json({ error: "Card payments are not available right now. Please choose another method." }, 503);
-    if (body.bookingId && (body.purpose === "balance" || body.purpose === "damage")) return payLater(body);
-    return body.bookingId ? payApprovedBooking(body) : holdNewRequest(body);
+    if (body.bookingId && (body.purpose === "balance" || body.purpose === "damage")) return await payLater(body);
+    // "await" matters: without it, a declined card skips the catch below.
+    return await (body.bookingId ? payApprovedBooking(body) : holdNewRequest(body));
   } catch (err) {
     console.error("Square payment error:", err);
     return json({ error: squareErrorMessage(err, "Payment failed. Please check your card details and try again.") }, 400);
