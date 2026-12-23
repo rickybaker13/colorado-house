@@ -2,8 +2,9 @@ import { McpServer } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
 import { getServiceClient } from '@/lib/supabase';
 import { sendTelegramNotification } from '@/lib/notify';
-import { getBlockedNights, HOLDING_STATUSES } from './availability';
-import { approvalLabel } from '@/lib/approval';
+import { getBlockedNights } from './availability';
+import { HOLD_HOURS, HOLDING_STATUSES, holdEndText, holdsDates, MAX_UNCONFIRMED_HOLDS, newHoldEnd, requireApproval } from '@/lib/holds';
+import { approvalLabel, approvalState } from '@/lib/approval';
 import { recordRequest } from '@/lib/booking-receipt';
 import { addDays, stayNights, todayAtProperty, validateStay } from './dates';
 import { logAgentCall } from './log';
@@ -53,6 +54,15 @@ function instrument<A extends Record<string, unknown>>(
 
 
 const date = (what: string) => z.string().describe(`${what} date, YYYY-MM-DD (e.g. 2027-01-15)`);
+
+/** Agent requests holding dates that no traveler has confirmed, oldest first. */
+async function unconfirmedHolds(): Promise<{ id: string; created_at: string }[]> {
+  const { data, error } = await getServiceClient().from('bookings').select('*').in('status', ['pending_approval', 'requested']).gt('hold_expires_at', new Date().toISOString());
+  if (error || !data) throw new Error(`Could not count open requests: ${error?.message ?? 'no data'}`);
+  return data
+    .filter((b) => approvalState(b) === 'waiting' && holdsDates(b))
+    .sort((x, y) => x.created_at.localeCompare(y.created_at) || x.id.localeCompare(y.id));
+}
 
 export function createRentalServer(request?: Request): McpServer {
   const server = new McpServer(
@@ -227,8 +237,11 @@ export function createRentalServer(request?: Request): McpServer {
       description:
         'Submit a booking request for the traveler. Only call this after the traveler has seen the quote and approved sending the request. ' +
         'Then give the traveler the booking_page link this call returns and ask them to approve the stay there with their own phone unlock. Do not approve it for them, or set up a passkey yourself: the approval has to come from the person. ' +
-        'The owner reviews every request (usually within a day) and sees whether the traveler has approved; the dates are held while it is pending. Nothing is charged by this call. ' +
-        'Once approved, the traveler pays the 50% deposit from the private booking page this call returns (card, or the chosen method). ' +
+        (requireApproval()
+          ? `The dates are held for ${HOLD_HOURS} hours. If the traveler has not approved by then, the request ends and the dates open up again. No deposit can be paid until they approve. `
+          : 'The dates are held while the request is pending. ') +
+        'The owner also reviews every request, usually within a day. Nothing is charged by this call. ' +
+        'Once both have approved, the traveler pays the 50% deposit from the private booking page this call returns (card, or the chosen method). ' +
         'Payment methods available: see payment_methods in townhouse_get_quote.',
       inputSchema: z.strictObject({
         check_in: date('Arrival'),
@@ -278,23 +291,30 @@ export function createRentalServer(request?: Request): McpServer {
       // One pending request per traveler keeps a stray loop from holding the whole calendar.
       const { data: pending } = await supabase
         .from('bookings')
-        .select('id')
+        .select('*')
         .ilike('guest_email', a.guest_email.replace(/[\\%_]/g, (c) => `\\${c}`))
         .in('status', HOLDING_STATUSES)
-        .gte('check_out', todayAtProperty())
-        .limit(1);
-      if (pending?.length) {
+        .gte('check_out', todayAtProperty());
+      if (pending?.some((b) => holdsDates(b))) {
         throw new Rejection('This traveler already has a pending or confirmed booking. The owner will follow up by email; contact them through the website to change it.');
       }
+
+      const tooMany = new Rejection(
+        `Too many requests are waiting for travelers to approve them right now, so this one was not sent. Try again in a few hours, or the traveler can book directly at ${SITE_URL}/booking.`,
+      );
+      if (requireApproval() && (await unconfirmedHolds()).length >= MAX_UNCONFIRMED_HOLDS) throw tooMany;
 
       const quote = buildQuote(cfg, a.check_in, a.check_out, a.guests, a.pets);
       const btc = a.payment_method === 'bitcoin' ? quote.bitcoin_option : undefined;
       const finalTotal = btc ? btc.total : quote.subtotal;
       const note = `[Requested via AI agent: ${a.agent_name}]${a.message ? `\n${a.message}` : ''}`;
 
+      const heldUntil = requireApproval() ? newHoldEnd() : null;
       const { data: booking, error } = await supabase
         .from('bookings')
         .insert({
+          source: 'agent', // set here, not later: the approval rules depend on it
+          ...(heldUntil ? { hold_expires_at: heldUntil } : {}),
           guest_name: a.guest_name,
           guest_email: a.guest_email,
           guest_phone: a.guest_phone ?? null,
@@ -321,11 +341,17 @@ export function createRentalServer(request?: Request): McpServer {
         .single();
       if (error || !booking) throw new Error(`Booking insert failed: ${error?.message}`);
 
+      // Several requests at the same moment could all pass the check above. The latest ones step back.
+      if (heldUntil && (await unconfirmedHolds()).findIndex((b) => b.id === booking.id) >= MAX_UNCONFIRMED_HOLDS) {
+        await supabase.from('bookings').delete().eq('id', booking.id);
+        throw tooMany;
+      }
+
       try {
         const messageId = await sendTelegramNotification({
           id: booking.id,
           source_label: `AI agent (${a.agent_name})`,
-          approval_label: approvalLabel({ source: 'agent' }),
+          approval_label: approvalLabel({ source: 'agent', status: 'pending_approval', hold_expires_at: heldUntil }),
           guest_name: a.guest_name,
           guest_email: a.guest_email,
           guest_phone: a.guest_phone || null,
@@ -378,6 +404,7 @@ export function createRentalServer(request?: Request): McpServer {
         booking_page: bookingStatusUrl(booking.id),
         traveler_approval: {
           status: 'waiting',
+          ...(heldUntil ? { required: true, deadline: heldUntil, deadline_text: holdEndText(heldUntil) } : {}),
           what_to_do:
             'Give the traveler the booking_page link now. They check the price and terms there and approve with their own phone unlock (face, fingerprint or passcode). It takes about a minute. Only the traveler can do this; do not do it for them.',
         },
@@ -385,7 +412,7 @@ export function createRentalServer(request?: Request): McpServer {
           ? {
               lightning_l402_deposit_url: `${SITE_URL}/api/l402/deposit/${booking.id}?t=${bookingToken(booking.id)}`,
               lightning_note:
-                'After the owner approves, an agent with a Lightning wallet can pay the deposit itself: GET this URL, pay the invoice in the 402 response, and retry with "Authorization: L402 <macaroon>:<preimage>". Before approval it returns 409.',
+                'After the owner and the traveler have both approved, an agent with a Lightning wallet can pay the deposit itself: GET this URL, pay the invoice in the 402 response, and retry with "Authorization: L402 <macaroon>:<preimage>". Before approval it returns 409.',
             }
           : {}),
         // Advertised to agents only once it takes real USDC (X402_NETWORK=base).
@@ -393,13 +420,16 @@ export function createRentalServer(request?: Request): McpServer {
           ? {
               usdc_x402_deposit_url: `${SITE_URL}/api/x402/deposit/${booking.id}?t=${bookingToken(booking.id)}`,
               usdc_x402_note:
-                `After the owner approves, an agent with an x402 wallet can pay the deposit itself in USDC on ${x402NetworkInfo().label}: GET this URL, pay the 402 challenge (PAYMENT-REQUIRED header), and retry with the PAYMENT-SIGNATURE header. The booking confirms as soon as the payment settles. Before approval it returns 409.`,
+                `After the owner and the traveler have both approved, an agent with an x402 wallet can pay the deposit itself in USDC on ${x402NetworkInfo().label}: GET this URL, pay the 402 challenge (PAYMENT-REQUIRED header), and retry with the PAYMENT-SIGNATURE header. The booking confirms as soon as the payment settles. Before approval it returns 409.`,
             }
           : {}),
         what_happens_next:
-          `The owner reviews the request, usually within a day, and emails ${a.guest_email}. ` +
-          `Once approved, the booking page shows how to pay the 50% deposit by ${methodLabel(a.payment_method)} (or by card), and card payments confirm the booking instantly. ` +
-          'The remaining 50% is due 30 days before check-in. The dates are held while the request is pending. Nothing has been charged. ' +
+          (heldUntil
+            ? `The dates are held until ${holdEndText(heldUntil)}. The traveler must approve on the booking page before then, or the dates open up again. `
+            : 'The dates are held while the request is pending. ') +
+          `The owner also reviews the request, usually within a day, and emails ${a.guest_email}. ` +
+          `Once both have approved, the booking page shows how to pay the 50% deposit by ${methodLabel(a.payment_method)} (or by card), and card payments confirm the booking instantly. ` +
+          'The remaining 50% is due 30 days before check-in. Nothing has been charged. ' +
           (cfg.damageDeposit > 0
             ? `There is also a refundable $${cfg.damageDeposit} damage deposit (card hold on arrival day, or sent with the balance for other methods), returned 3 days after checkout if there is no damage. `
             : '') +

@@ -28,6 +28,7 @@ interface Booking {
   damage_method: string | null
   damage_claimed: number
   created_at: string
+  approval_label?: string
 }
 
 function StatusBadge({ status }: { status: string }) {
@@ -46,6 +47,11 @@ function StatusBadge({ status }: { status: string }) {
       bg: 'rgba(220,60,60,0.12)',
       text: '#f87171',
       border: 'rgba(220,60,60,0.2)',
+    },
+    expired: {
+      bg: 'rgba(255,255,255,0.06)',
+      text: 'rgba(255,255,255,0.4)',
+      border: 'rgba(255,255,255,0.1)',
     },
     cancelled: {
       bg: 'rgba(255,255,255,0.06)',
@@ -126,16 +132,23 @@ export default function BookingsClient() {
 
   useEffect(() => { fetchBookings() }, [])
 
-  async function updateStatus(id: string, status: string) {
+  async function updateStatus(id: string, status: string, vouched = false) {
     setActionLoading(id)
     try {
       const res = await fetch('/api/admin/bookings', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id, status }),
+        body: JSON.stringify({ id, status, vouched }),
       })
+      const data = await res.json().catch(() => ({}))
       if (res.ok) {
-        setBookings(prev => prev.map(b => b.id === id ? { ...b, status } : b))
+        setBookings(prev => prev.map(b => b.id === id ? { ...b, status, approval_label: data.approval_label } : b))
+      } else if (data.needsVouch && !vouched) {
+        if (confirm("An AI agent sent this request, and the traveler hasn't approved it yet.\n\nHave you confirmed it with the guest yourself? If so, press OK. The receipt will say you did.")) {
+          await updateStatus(id, status, true)
+        }
+      } else {
+        alert(data.error || 'Could not update the booking')
       }
     } finally {
       setActionLoading(null)
@@ -256,7 +269,7 @@ export default function BookingsClient() {
 
       {/* Filters */}
       <div style={{ display: 'flex', gap: '8px', marginBottom: '24px', flexWrap: 'wrap' }}>
-        {['all', 'pending_approval', 'confirmed', 'denied', 'cancelled'].map(s => (
+        {['all', 'pending_approval', 'confirmed', 'denied', 'cancelled', 'expired'].map(s => (
           <button
             key={s}
             onClick={() => setFilter(s)}
@@ -367,6 +380,10 @@ export default function BookingsClient() {
                 </div>
               </div>
 
+              {booking.approval_label && ['pending_approval', 'requested', 'confirmed'].includes(booking.status) && (
+                <p style={{ marginTop: '12px', fontSize: '13px', color: 'rgba(255,255,255,0.7)' }}>{booking.approval_label}</p>
+              )}
+
               {/* Actions */}
               <div style={{
                 display: 'flex',
@@ -427,7 +444,7 @@ export default function BookingsClient() {
                     Settle damage deposit
                   </button>
                 )}
-                {(booking.status === 'denied' || booking.status === 'cancelled') && (
+                {['denied', 'cancelled', 'expired'].includes(booking.status) && (
                   <button
                     onClick={() => updateStatus(booking.id, 'pending_approval')}
                     disabled={actionLoading === booking.id}

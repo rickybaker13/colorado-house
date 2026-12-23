@@ -16,7 +16,8 @@ import {
 } from '@simplewebauthn/server';
 import { addDays, todayAtProperty } from '@/lib/agent/dates';
 import { PROPERTY, SITE_URL } from '@/lib/agent/property';
-import { recordEvents, travelerApproval } from '@/lib/booking-receipt';
+import { holdExpiry, ownerVouched, recordEvents, travelerApproval } from '@/lib/booking-receipt';
+import { holdEnd, holdEndText, holdExpired, requireApproval } from '@/lib/holds';
 import { editTelegramNotification, sendTelegramText } from '@/lib/notify';
 import { canonicalize, type Json } from '@/lib/receipt';
 import { getServiceClient } from '@/lib/supabase';
@@ -73,24 +74,45 @@ export function approvalTerms(b: Booking) {
   return { terms, termsHash: sha256(terms) };
 }
 
-export type ApprovalState = 'not_needed' | 'waiting' | 'approved';
+export type ApprovalState = 'not_needed' | 'waiting' | 'approved' | 'vouched';
 
 /** Website guests book in person, so only agent requests need this. */
 export function approvalState(b: Booking): ApprovalState {
   if (b.source !== 'agent') return 'not_needed';
-  return b.traveler_approved_at && b.traveler_approved_deal === sha256(dealOf(b)) ? 'approved' : 'waiting';
+  if (b.traveler_approved_at && b.traveler_approved_deal === sha256(dealOf(b))) return 'approved';
+  return b.traveler_vouched_at ? 'vouched' : 'waiting';
 }
+
+/**
+ * True while a deposit must not be taken: an agent sent the request and nobody
+ * has confirmed there's a traveler behind it. Check this BEFORE taking money,
+ * and pass the whole booking row, since a missing column could look like "fine".
+ */
+export function depositBlocked(b: Booking): boolean {
+  if (!('source' in b)) throw new Error('depositBlocked needs the whole booking');
+  return requireApproval() && approvalState(b) === 'waiting';
+}
+
+export const DEPOSIT_BLOCKED = {
+  status: 'waiting_for_traveler_approval',
+  message:
+    'The traveler has not approved this stay yet, so no deposit can be taken. They approve it on the booking page with their own device unlock (face, fingerprint or passcode). Only the traveler can do this.',
+};
 
 /** One line for the owners in Telegram. Empty for website bookings. */
 export function approvalLabel(b: Booking): string {
   const state = approvalState(b);
   if (state === 'not_needed') return '';
-  if (state === 'waiting') return '⚠️ Traveler not confirmed yet';
+  if (state === 'vouched') return '🤝 You confirmed this with the guest yourself';
+  if (state === 'waiting') {
+    const end = holdEnd(b);
+    return `⚠️ Traveler not confirmed yet${end ? `. ${holdExpired(b) ? 'The hold on the dates has ended' : `Dates held until ${holdEndText(end)}`}` : ''}`;
+  }
   return `✅ Traveler approved with their device unlock (${b.traveler_device === 'seen' ? 'device used on an earlier confirmed booking' : 'new device'})`;
 }
 
 export const canApprove = (b: Booking) =>
-  approvalState(b) === 'waiting' && ['pending_approval', 'requested', 'confirmed'].includes(b.status) && b.check_out >= todayAtProperty();
+  approvalState(b) === 'waiting' && !holdExpired(b) && ['pending_approval', 'requested', 'confirmed'].includes(b.status) && b.check_out >= todayAtProperty();
 
 // ── Challenges ───────────────────────────────────────────────────────────────
 
@@ -253,9 +275,11 @@ export async function finishApproval(b: Booking, request: Request, challengeId: 
     traveler_approved_deal: sha256(dealOf(b)),
     traveler_device: device,
     traveler_passkey_id: passkey.id,
+    hold_expires_at: null, // the dates are theirs until the owners decide or the booking ends
   };
-  const { data: saved, error } = await db.from('bookings').update(approval).eq('id', b.id).select('*');
-  if (error || !saved?.length) throw new Error(`Approval not saved: ${error?.message ?? 'booking missing'}`);
+  const { data: saved, error } = await db.from('bookings').update(approval).eq('id', b.id).eq('status', b.status).select('*');
+  if (error) throw new Error(`Approval not saved: ${error.message}`);
+  if (!saved?.length) throw new ApprovalError('This booking just changed. Reload the page to see where it stands.', 409);
   const booking = saved[0];
 
   const { error: counterError } = await db.from('traveler_passkeys').update({ counter: result.authenticationInfo.newCounter }).eq('id', passkey.id);
@@ -285,9 +309,73 @@ export async function finishApproval(b: Booking, request: Request, challengeId: 
   // Telegram doesn't alert anyone to an edited message, so say it as well.
   await sendTelegramText(
     `${approvalLabel(booking)}\n${booking.guest_name}, ${booking.check_in} → ${booking.check_out}` +
-      (booking.status === 'pending_approval' ? '\nThe request is still waiting for your Approve or Deny.' : ''),
+      (booking.status === 'pending_approval'
+        ? '\nThe request is still waiting for your Approve or Deny.'
+        : booking.status === 'requested' ? '\nThey can pay the deposit now.' : ''),
+    booking.status === 'requested' ? { inline_keyboard: [[{ text: '💰 Deposit received', callback_data: `paid:${b.id}` }]] } : undefined,
   );
   return { approved: true, device };
+}
+
+// ── The owner's word, and running out of time ────────────────────────────────
+
+/**
+ * The owner says they confirmed the booking with the guest themselves, for
+ * example by phone. Goes on the receipt as the owner's word, not the traveler's.
+ * Returns the updated booking, or null if it was no longer waiting.
+ */
+export async function vouchForTraveler(b: Booking, by: Parameters<typeof ownerVouched>[0]): Promise<Booking | null> {
+  if (approvalState(b) !== 'waiting' || holdExpired(b)) return null;
+  const { data, error } = await getServiceClient()
+    .from('bookings')
+    .update({ traveler_vouched_at: new Date().toISOString(), hold_expires_at: null })
+    .eq('id', b.id)
+    .eq('status', b.status)
+    .is('traveler_vouched_at', null)
+    .select('*');
+  if (error) throw new Error(`Could not save the owner's word: ${error.message}`);
+  if (!data?.length) return null;
+  await recordEvents(b.id, [ownerVouched(by)]);
+  return data[0];
+}
+
+/**
+ * Daily job: mark requests whose hold has run out, and tell the owners. The
+ * dates were already free from the moment the hold ended; this is bookkeeping.
+ */
+export async function closeExpiredHolds(): Promise<string[]> {
+  if (!requireApproval()) return [];
+  const db = getServiceClient();
+  const now = new Date().toISOString();
+  const { data, error } = await db.from('bookings').select('*').in('status', ['pending_approval', 'requested']).lte('hold_expires_at', now);
+  if (error) {
+    console.error('Could not look for ended holds:', error.message);
+    return [];
+  }
+  const log: string[] = [];
+  for (const b of (data ?? []).filter((x: Booking) => holdExpired(x))) {
+    // Only if nothing changed meanwhile: the traveler or an owner may have just acted.
+    const { data: closed, error: closeError } = await db
+      .from('bookings')
+      .update({ status: 'expired' })
+      .eq('id', b.id)
+      .eq('status', b.status)
+      .lte('hold_expires_at', now)
+      .is('traveler_approved_at', null)
+      .is('traveler_vouched_at', null)
+      .select('id');
+    if (closeError) console.error('Could not close an ended hold:', b.id, closeError.message);
+    if (!closed?.length) continue;
+    await recordEvents(b.id, [holdExpiry(b.hold_expires_at)]);
+    await sendTelegramText(
+      `⌛ REQUEST EXPIRED\n${b.guest_name}, ${b.check_in} → ${b.check_out}\n` +
+        `An AI agent asked for this stay, but the traveler never approved it. The hold on the dates ended ${holdEndText(b.hold_expires_at)}. Nothing was charged, and there's nothing you need to do.\n` +
+        'If you know this guest, you can bring it back for another 24 hours, as long as the dates are still open.',
+      { inline_keyboard: [[{ text: '↩️ Bring it back', callback_data: `approve:${b.id}` }]] },
+    );
+    log.push(`${b.id}: hold ended`);
+  }
+  return log;
 }
 
 // ── Clean-up. Neither of these throws. ───────────────────────────────────────

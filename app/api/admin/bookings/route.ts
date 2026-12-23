@@ -5,7 +5,9 @@ import { releaseDamageOnCancel, settleDamage } from '@/lib/payments/stay'
 import { cancelWithRefund, previewRefund } from '@/lib/payments/cancel'
 import { sendTelegramText } from '@/lib/notify'
 import { cancellation, decision, eraseReceiptDetails, recordEvents, statusChange } from '@/lib/booking-receipt'
-import { forgetApproval } from '@/lib/approval'
+import { adminStatusRules } from '@/lib/admin-status'
+import { approvalLabel, forgetApproval } from '@/lib/approval'
+import { holdExpired } from '@/lib/holds'
 import { todayAtProperty } from '@/lib/agent/dates'
 
 async function verifyAdmin() {
@@ -43,7 +45,7 @@ export async function GET(request: NextRequest) {
     if (error) {
       return NextResponse.json({ error: error.message }, { status: 500 })
     }
-    return NextResponse.json(data)
+    return NextResponse.json(data.map((b) => ({ ...b, approval_label: approvalLabel(b), status: holdExpired(b) ? 'expired' : b.status })))
   } catch (err) {
     if (err instanceof Error && err.message === 'Unauthorized') {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -55,7 +57,7 @@ export async function GET(request: NextRequest) {
 export async function PATCH(request: NextRequest) {
   try {
     await verifyAdmin()
-    const { id, status, damageClaim, refundAmount } = await request.json()
+    const { id, status, damageClaim, refundAmount, vouched } = await request.json()
 
     // Damage deposit: keep `damageClaim` dollars (0 releases it all).
     if (id && damageClaim !== undefined) {
@@ -108,9 +110,11 @@ export async function PATCH(request: NextRequest) {
         if (note) await sendTelegramText(`${before.guest_name}, ${before.check_in} → ${before.check_out} ${status}.${note}`).catch(() => {})
       }
     }
+    const rules = await adminStatusRules(before, status, vouched === true)
+    if ('refuse' in rules) return NextResponse.json(rules.refuse, { status: 409 })
     const { data, error } = await supabase
       .from('bookings')
-      .update({ status })
+      .update({ status, ...rules.fields })
       .eq('id', id)
       .select()
       .single()
@@ -120,6 +124,7 @@ export async function PATCH(request: NextRequest) {
     }
     if (before && before.status !== status) {
       await recordEvents(id, [
+        ...rules.events,
         status === 'cancelled'
           ? cancellation({ check_in: before.check_in, today: todayAtProperty() })
           : status === 'denied' || (status === 'confirmed' && before.status === 'pending_approval')
@@ -127,7 +132,7 @@ export async function PATCH(request: NextRequest) {
             : statusChange(before.status, status),
       ])
     }
-    return NextResponse.json(data)
+    return NextResponse.json({ ...data, approval_label: approvalLabel(data) })
   } catch (err) {
     if (err instanceof Error && err.message === 'Unauthorized') {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })

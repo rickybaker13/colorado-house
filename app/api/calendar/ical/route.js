@@ -4,8 +4,10 @@
 // - Always generated live (never cached or prerendered), so Airbnb gets the
 //   current state every time it refreshes.
 // - Pending requests are included, so dates are held on Airbnb while the
-//   owner decides.
+//   owner decides. An AI agent's request stops being included once its
+//   24-hour hold runs out without the traveler approving.
 // - No guest names: this URL is public.
+import { HOLDING_STATUSES, holdsDates } from "@/lib/holds";
 import { getServiceClient } from "@/lib/supabase";
 
 export const dynamic = "force-dynamic";
@@ -39,8 +41,8 @@ export async function GET() {
     const [{ data: bookings, error: e1 }, { data: blocks, error: e2 }] = await Promise.all([
       supabase
         .from("bookings")
-        .select("id, check_in, check_out, status")
-        .in("status", ["confirmed", "requested", "pending_approval"])
+        .select("*")
+        .in("status", HOLDING_STATUSES)
         .order("check_in", { ascending: true }),
       supabase
         .from("blocked_dates")
@@ -64,7 +66,7 @@ export async function GET() {
 
     // DTEND is exclusive, so a stay's DTEND is its check-out date. The
     // check-out day stays open for a same-day check-in on Airbnb.
-    for (const b of bookings) {
+    for (const b of bookings.filter((x) => holdsDates(x))) {
       lines.push(...event(`booking-${b.id}@skipurgatoryhouse.com`, b.check_in, b.check_out,
         b.status === "pending_approval" ? "Hold: direct booking request" : "Reserved: direct booking", stamp));
     }

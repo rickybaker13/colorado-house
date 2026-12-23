@@ -1,8 +1,6 @@
 import { getServiceClient } from '@/lib/supabase';
+import { HOLDING_STATUSES, holdsDates } from '@/lib/holds';
 import { addDays, lastBookableNight, stayNights } from './dates';
-
-// Booking statuses that hold the dates (same set the website uses).
-export const HOLDING_STATUSES = ['confirmed', 'requested', 'pending_approval'];
 
 type AirbnbEvent = { nights: string[]; reserved: boolean };
 
@@ -61,13 +59,13 @@ export async function getBlockedNights(opts: { fresh?: boolean } = {}): Promise<
 
   const supabase = getServiceClient();
   const [{ data: bookings, error: e1 }, { data: manual, error: e2 }] = await Promise.all([
-    supabase.from('bookings').select('check_in, check_out').in('status', HOLDING_STATUSES),
+    supabase.from('bookings').select('*').in('status', HOLDING_STATUSES),
     supabase.from('blocked_dates').select('start_date, end_date'),
   ]);
 
   // Never report dates as open when the booking data could not be read.
   if (e1 || e2 || !bookings || !manual) throw new Error(`Calendar unavailable: ${(e1 ?? e2)?.message ?? 'no data'}`);
-  for (const b of bookings) stayNights(b.check_in, b.check_out).forEach((d) => nights.add(d));
+  for (const b of bookings.filter((x) => holdsDates(x))) stayNights(b.check_in, b.check_out).forEach((d) => nights.add(d));
   // Manual blocks are inclusive of end_date
   for (const m of manual) stayNights(m.start_date, addDays(m.end_date, 1)).forEach((d) => nights.add(d));
 
@@ -92,11 +90,13 @@ export type ConflictCheck = {
  *   reservations count, because Airbnb's "Not available" blocks include this
  *   same request echoed back from the website's calendar. Other direct
  *   bookings count only once they are confirmed or approved.
+ * - When BRINGING BACK a request whose hold ran out (`reviving`), other pending
+ *   requests count too, because someone may have asked for the dates since.
  */
 export async function checkStay(
   checkIn: string,
   checkOut: string,
-  opts: { excludeBookingId?: string } = {},
+  opts: { excludeBookingId?: string; reviving?: boolean } = {},
 ): Promise<ConflictCheck> {
   const stay = new Set(stayNights(checkIn, checkOut));
   const overlaps = (nights: string[]) => nights.filter((d) => stay.has(d));
@@ -113,8 +113,8 @@ export async function checkStay(
   const supabase = getServiceClient();
   let q = supabase
     .from('bookings')
-    .select('id, check_in, check_out, status')
-    .in('status', approving ? ['confirmed', 'requested'] : HOLDING_STATUSES)
+    .select('*')
+    .in('status', approving && !opts.reviving ? ['confirmed', 'requested'] : HOLDING_STATUSES)
     .lt('check_in', checkOut)
     .gt('check_out', checkIn);
   if (opts.excludeBookingId) q = q.neq('id', opts.excludeBookingId);
@@ -124,7 +124,7 @@ export async function checkStay(
   ]);
   if (e1 || e2 || !bookings || !manual) throw new Error(`Calendar unavailable: ${(e1 ?? e2)?.message ?? 'no data'}`);
 
-  for (const b of bookings) conflicts.push(`Website booking ${b.check_in} to ${b.check_out} (${b.status})`);
+  for (const b of bookings.filter((x) => holdsDates(x))) conflicts.push(`Website booking ${b.check_in} to ${b.check_out} (${b.status})`);
   for (const m of manual) {
     if (overlaps(stayNights(m.start_date, addDays(m.end_date, 1))).length) conflicts.push(`Blocked dates ${m.start_date} to ${m.end_date}`);
   }

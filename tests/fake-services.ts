@@ -72,6 +72,7 @@ globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
   const match = (r: Row) =>
     [...url.searchParams].every(([k, v]) => {
       if (['select', 'order', 'limit', 'columns'].includes(k)) return true;
+      if (r[k] == null && /^(n?eq|ilike|in|[gl]te?)\./.test(v)) return false; // like SQL, empty never matches
       const cell = String(r[k] ?? '');
       if (v === 'not.is.null') return r[k] != null;
       if (v === 'is.null') return r[k] == null;
@@ -85,6 +86,12 @@ globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
       if (v.startsWith('lt.')) return cell < v.slice(3);
       throw new Error(`Filter not supported in tests: ${k}=${v}`);
     });
+  // Like a real table: every booking has the column, and a query gets only the columns it asks for.
+  const columns = url.searchParams.get('select') ?? '*';
+  const view = (r: Row): Row => {
+    const full = table === 'bookings' ? { source: null, ...r } : r;
+    return columns === '*' ? full : Object.fromEntries(columns.split(',').map((c) => [c, (full as Row)[c]]));
+  };
   const single = req.headers.get('accept')?.includes('vnd.pgrst.object');
   const send = (found: Row[], status = 200) => reply(single ? found[0] ?? { message: 'none' } : found, single && !found.length ? 406 : status);
 
@@ -92,7 +99,7 @@ globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
     db[table] = rows.filter((r) => !match(r));
     return send([]);
   }
-  if (req.method === 'GET') return send(structuredClone(rows.filter(match)));
+  if (req.method === 'GET') return send(structuredClone(rows.filter(match).map(view)));
   const body = (await req.json()) as Row | Row[];
   if (req.method === 'POST') {
     const added = (Array.isArray(body) ? body : [body]).map((r) => ({ id: crypto.randomUUID(), created_at: new Date().toISOString(), ...r }) as Row);

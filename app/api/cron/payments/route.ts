@@ -2,7 +2,7 @@
 // places damage-deposit holds on arrival day, asks about damage at checkout,
 // and releases unclaimed deposits. Vercel sends "Authorization: Bearer
 // <CRON_SECRET>"; without CRON_SECRET set, the job refuses to run.
-import { clearOldChallenges } from '@/lib/approval';
+import { clearOldChallenges, closeExpiredHolds } from '@/lib/approval';
 import { runDailyPayments } from '@/lib/payments/stay';
 
 export const dynamic = 'force-dynamic';
@@ -14,6 +14,7 @@ export async function GET(request: Request) {
     return new Response('Unauthorized', { status: 401 });
   }
   const log = await runDailyPayments();
+  log.push(...(await closeExpiredHolds()));
   await clearOldChallenges();
   return Response.json({ ok: true, log });
 }
