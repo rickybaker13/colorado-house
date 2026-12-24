@@ -406,7 +406,7 @@ export function createRentalServer(request?: Request): McpServer {
           status: 'waiting',
           ...(heldUntil ? { required: true, deadline: heldUntil, deadline_text: holdEndText(heldUntil) } : {}),
           what_to_do:
-            'Give the traveler the booking_page link now. They check the price and terms there and approve with their own phone unlock (face, fingerprint or passcode). It takes about a minute. Only the traveler can do this; do not do it for them.',
+            'Give the traveler the booking_page link now. They check the price and terms there and approve with their own phone unlock (face, fingerprint or passcode). It takes about a minute. Tell them to open the link in Safari or Chrome, because browsers built into other apps often cannot ask for the unlock. Only the traveler can do this; do not do it for them.',
         },
         ...(lightningEnabled()
           ? {

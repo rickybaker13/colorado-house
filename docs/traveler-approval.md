@@ -15,7 +15,7 @@ on the website are not affected.
 - **No deposit first.** Card, Lightning, L402 and USDC payments are refused, and
   "Deposit received" is blocked, until the traveler approves.
 - **The owner's word.** After approving, an owner can tap "I spoke with the guest
-  myself" (or confirm on the admin screen). That allows the deposit, and the
+  myself" and then confirm it (or confirm on the admin screen). That allows the deposit, and the
   receipt says it was the owner's word, not the traveler's approval.
 - **Ended requests** can be brought back for another 24 hours if the dates are
   still open.

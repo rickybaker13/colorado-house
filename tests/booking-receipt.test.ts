@@ -54,7 +54,7 @@ test('an agent booking, from request to deposit', async () => {
   await tap('approve');
   await tap('paid'); // refused: nobody has confirmed the traveler
   assert.equal(db.bookings[0].status, 'requested');
-  await tap('vouch');
+  await tap('vouchyes');
   await tap('paid');
   assert.equal(db.bookings[0].status, 'confirmed');
   assert.deepEqual(types(), ['offer', 'request', 'decision', 'traveler_approval', 'payment']);
