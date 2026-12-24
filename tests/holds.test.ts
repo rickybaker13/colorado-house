@@ -179,8 +179,15 @@ test('"Deposit received" needs the traveler, or the owner’s word on the receip
   await tap('paid');
   assert.deepEqual([get().status, get().payment_status], ['requested', 'pending']);
   assert.match(telegramEdits.at(-1)!.text, /NOT CONFIRMED/);
+  // One tap only asks. Going back changes nothing.
   await tap('vouch');
-  await tap('vouch'); // a double tap adds nothing
+  assert.match(telegramEdits.at(-1)!.text, /ARE YOU SURE/);
+  assert.equal(approvalState(get()), 'waiting');
+  await tap('vouchno');
+  assert.match(telegramEdits.at(-1)!.text, /waiting for the traveler/);
+  assert.equal(approvalState(get()), 'waiting');
+  await tap('vouchyes');
+  await tap('vouchyes'); // a double tap adds nothing
   assert.deepEqual([approvalState(get()), get().hold_expires_at], ['vouched', null]);
   await tap('paid');
   assert.equal(get().status, 'confirmed');
@@ -190,10 +197,10 @@ test('"Deposit received" needs the traveler, or the owner’s word on the receip
 
 test('the owner cannot vouch for a request they have not approved, or one that ran out', async () => {
   agentHold();
-  await tap('vouch');
+  for (const t of ['vouch', 'vouchyes', 'vouchno']) await tap(t);
   assert.equal(approvalState(get()), 'waiting');
   Object.assign(get(), { status: 'requested', hold_expires_at: ago(MIN) });
-  await tap('vouch');
+  for (const t of ['vouch', 'vouchyes', 'vouchno']) await tap(t);
   assert.equal(approvalState(get()), 'waiting');
   await tap('paid');
   assert.match(telegramEdits.at(-1)!.text, /hold on the dates has ended/);

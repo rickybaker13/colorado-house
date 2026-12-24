@@ -162,7 +162,7 @@ export async function POST(request: NextRequest) {
       return handlePostDecision(callback, action, bookingId);
     }
 
-    if (!bookingId || !["approve", "deny", "paid", "vouch", "balpaid", "dmgret", ...Object.keys(DAMAGE_ACTIONS)].includes(action)) {
+    if (!bookingId || !["approve", "deny", "paid", "vouch", "vouchyes", "vouchno", "balpaid", "dmgret", ...Object.keys(DAMAGE_ACTIONS)].includes(action)) {
       await answerCallback(callback.id, "Unknown action");
       return Response.json({ ok: true });
     }
@@ -232,12 +232,36 @@ export async function POST(request: NextRequest) {
     }
 
     const deposit = Math.round(Number(booking.final_total) * 50) / 100;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const waitingText = (b: any) =>
+      `✅ YOU APPROVED, now waiting for the traveler\n\n${summarize(b)}\n\nEmail the guest this link. They approve the stay there with their device unlock, then pay the deposit of $${deposit}:\n${bookingStatusUrl(bookingId)}\n\n` +
+      (b.hold_expires_at ? `If they haven't approved by ${holdEndText(b.hold_expires_at)}, the dates open up again.` : "");
     const howToPay =
       `Email the guest this link. It shows how to pay by ${methodLabel(booking.payment_method)}${booking.payment_method === "credit_card" ? "" : " (or by card)"}:\n${bookingStatusUrl(bookingId)}\n\n` +
       `Card payments confirm automatically. For anything else, tap "Deposit received" once it arrives.`;
 
     // ── The owner confirmed an agent's booking with the guest directly ──
-    if (action === "vouch") {
+    // This skips the traveler's own approval, so one stray tap must not be enough.
+    if (action === "vouch" || action === "vouchno") {
+      if (booking.status !== "requested" || lapsed || !depositBlocked(booking)) {
+        await answerCallback(callback.id, lapsed ? "The hold ended. Bring the request back first." : "Already handled, no change made");
+        return Response.json({ ok: true });
+      }
+      if (action === "vouchno") {
+        await editTelegramMessage(chatId, messageId, waitingText(booking), waitingKeyboard(bookingId));
+        await answerCallback(callback.id, "No change made");
+        return Response.json({ ok: true });
+      }
+      await editTelegramMessage(
+        chatId,
+        messageId,
+        `❓ ARE YOU SURE?\n\n${summary}\n\nOnly say yes if you talked with this guest yourself and they want this stay. They can then pay without approving it on their own device, and the receipt will say it was your word.`,
+        { inline_keyboard: [[{ text: "Yes, I spoke with them", callback_data: `vouchyes:${bookingId}` }], [{ text: "← Go back", callback_data: `vouchno:${bookingId}` }]] }
+      );
+      await answerCallback(callback.id, "Please confirm");
+      return Response.json({ ok: true });
+    }
+    if (action === "vouchyes") {
       const vouched = booking.status === "requested" ? await vouchForTraveler(booking, { via: "telegram", from: callback.from }) : null;
       if (!vouched) {
         await answerCallback(callback.id, lapsed ? "The hold ended. Bring the request back first." : "Already handled, no change made");
@@ -400,8 +424,7 @@ export async function POST(request: NextRequest) {
         await editTelegramMessage(
           chatId,
           messageId,
-          `✅ YOU APPROVED, now waiting for the traveler\n\n${summarize(approved[0])}\n\nEmail the guest this link. They approve the stay there with their device unlock, then pay the deposit of $${deposit}:\n${statusUrl}\n\n` +
-            `If they haven't approved by ${holdEndText(approved[0].hold_expires_at)}, the dates open up again.`,
+          waitingText(approved[0]),
           waitingKeyboard(bookingId)
         );
         await answerCallback(callback.id, "Approved. Waiting for the traveler.");
